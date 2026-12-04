@@ -81,6 +81,29 @@ func TestValidatePi(t *testing.T) {
 			t.Errorf("ambient pi configuration must be valid: %v", err)
 		}
 	})
+
+	t.Run("sandbox_proxy_is_rejected", func(t *testing.T) {
+		cfg := &Config{
+			Runner:  "pi",
+			Model:   "claude-sonnet-4-6",
+			Sandbox: SandboxConfig{Enabled: true, Proxy: SandboxProxyConfig{Enabled: true}},
+		}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "sandbox.proxy") {
+			t.Fatalf("expected sandbox.proxy rejection, got %v", err)
+		}
+	})
+
+	t.Run("sandbox_without_proxy_is_allowed", func(t *testing.T) {
+		cfg := &Config{
+			Runner:  "pi",
+			Model:   "claude-sonnet-4-6",
+			Sandbox: SandboxConfig{Enabled: true},
+		}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
 }
 
 func TestLoad_PiTildeExpansion(t *testing.T) {

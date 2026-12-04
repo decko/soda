@@ -163,6 +163,15 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 		}
 	})
 
+	t.Run("ready_provider_with_stderr_noise", func(t *testing.T) {
+		// RunCmd merges stderr into stdout; Pi may warn before the JSON.
+		env, _ := newEnv(t, "Warning: no session dir\n"+`{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
+		r := checkPiAuth(env)
+		if !r.passed {
+			t.Fatalf("expected pass despite leading diagnostics, got %+v", r)
+		}
+	})
+
 	t.Run("not_ready_provider", func(t *testing.T) {
 		env, _ := newEnv(t, `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`, errors.New("exit status 1"))
 		r := checkPiAuth(env)
@@ -195,6 +204,22 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 			t.Fatalf("expected failure, got %+v", r)
 		}
 	})
+}
+
+func TestCheckPiAuth_SkipsAmbientWithoutProvider(t *testing.T) {
+	// Pi's auth check requires --provider or --model; with neither configured
+	// soda cannot ask, and the run is still valid (Pi uses its default model).
+	cfg := &config.Config{Runner: "pi"}
+	env := piEnv(cfg)
+	env.RunCmd = func(string, ...string) (string, error) {
+		t.Error("auth check must not run without a provider or model")
+		return "", nil
+	}
+
+	r := checkPiAuth(env)
+	if !r.skipped {
+		t.Fatalf("expected skipped check, got %+v", r)
+	}
 }
 
 func TestCheckPi_UsesConfiguredBinary(t *testing.T) {
@@ -287,6 +312,27 @@ func TestValidatePiConfig(t *testing.T) {
 			t.Fatal("expected an error")
 		}
 		if !strings.Contains(result.errors[0], "api_key_helper") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("non_executable_helper_is_an_error", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "not-executable")
+		if err := os.WriteFile(helper, []byte("data"), 0o644); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: helper},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a non-executable helper")
+		}
+		if !strings.Contains(result.errors[0], "not executable") {
 			t.Errorf("errors = %v", result.errors)
 		}
 	})

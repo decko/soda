@@ -632,8 +632,11 @@ func validatePiConfig(
 
 	switch {
 	case cfg.Pi.APIKeyHelper != "":
-		if _, err := stat(cfg.Pi.APIKeyHelper); err != nil {
+		info, err := stat(cfg.Pi.APIKeyHelper)
+		if err != nil {
 			result.addError("pi: api_key_helper %s is not accessible: %v", cfg.Pi.APIKeyHelper, err)
+		} else if info.Mode()&0o111 == 0 {
+			result.addError("pi: api_key_helper %s is not executable (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
 		}

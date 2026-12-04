@@ -169,6 +169,80 @@ func TestParsePiStream(t *testing.T) {
 		}
 	})
 
+	t.Run("failed_turn_with_infra_reason_is_transient", func(t *testing.T) {
+		// Pi reports provider failures as a failed assistant turn; a 429 must
+		// stay retryable instead of turning into a prompt-rewrite retry.
+		stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"429 rate limit exceeded"}}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		var te *TransientError
+		if !errors.As(err, &te) {
+			t.Fatalf("expected TransientError, got %v", err)
+		}
+		if te.Reason != "rate_limit" {
+			t.Errorf("Reason = %q, want rate_limit", te.Reason)
+		}
+	})
+
+	t.Run("retry_failure_is_not_downgraded_by_trailing_error_turn", func(t *testing.T) {
+		// Real ordering: auto_retry_end reports the final transport failure,
+		// then the loop closes with a message_end stopReason error.
+		stream := `{"type":"auto_retry_end","attempt":3,"maxAttempts":3,"success":false,"finalError":"529 overloaded"}` + "\n" +
+			`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"request failed"}}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		var te *TransientError
+		if !errors.As(err, &te) {
+			t.Fatalf("expected TransientError, got %v", err)
+		}
+	})
+
+	t.Run("real_connection_failure_sequence_is_transient", func(t *testing.T) {
+		// Captured from pi 1.8.0 against an unreachable endpoint: the failed
+		// turn precedes the automatic retries and their final failure.
+		stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:8765"}}` + "\n" +
+			`{"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"Connection error.: connect ECONNREFUSED 127.0.0.1:8765"}` + "\n" +
+			`{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"Connection error.: connect ECONNREFUSED 127.0.0.1:8765"}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		var te *TransientError
+		if !errors.As(err, &te) {
+			t.Fatalf("expected TransientError, got %v", err)
+		}
+		if te.Reason != "connection" {
+			t.Errorf("Reason = %q, want connection", te.Reason)
+		}
+	})
+
+	t.Run("auth_failure_is_not_retryable", func(t *testing.T) {
+		// Real 401 body from a provider with a rejected key.
+		stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401: {\"message\":\"invalid api key\",\"type\":\"invalid_request_error\"}"}}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		var te *TransientError
+		var se *SemanticError
+		if errors.As(err, &te) || errors.As(err, &se) {
+			t.Fatalf("auth failure must not be retryable, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "rejected the credential") {
+			t.Errorf("error should explain the credential problem: %v", err)
+		}
+	})
+
+	t.Run("multi_megabyte_line_is_parsed", func(t *testing.T) {
+		// agent_end embeds the whole message array; a write tool call embeds
+		// file contents. Lines above 1 MiB are normal on real runs.
+		big := strings.Repeat("x", 2*1024*1024)
+		stream := `{"type":"agent_end","messages":[{"role":"assistant","content":[{"type":"text","text":"` + big + `"}]}],"willRetry":false}` + "\n" +
+			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}],"stopReason":"stop"}}` + "\n"
+		result, err := ParsePiStream([]byte(stream), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if string(result.Output) != `{"ok":true}` {
+			t.Errorf("Output = %s", result.Output)
+		}
+	})
+
 	t.Run("completed_turn_clears_earlier_error", func(t *testing.T) {
 		stream := `{"type":"message_update","assistantMessageEvent":{"type":"error","error":"rate limit"}}` + "\n" +
 			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}],"stopReason":"stop"}}` + "\n"
@@ -340,39 +414,22 @@ func TestResolvePiSettings(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if settings.APIKey != "" || settings.APIKeyEnvVar != "" {
+		if settings.APIKey != "" {
 			t.Errorf("expected no resolved key, got %+v", settings)
 		}
 	})
 
-	t.Run("api_key_env_delivered_via_provider_variable", func(t *testing.T) {
+	t.Run("api_key_env_is_resolved", func(t *testing.T) {
 		settings, err := ResolvePiSettings(PiSettingsInput{
 			Provider:  "anthropic",
 			Model:     "claude-sonnet-4-6",
 			APIKeyEnv: "MY_ANTHROPIC_KEY",
-		}, envWith(map[string]string{"MY_ANTHROPIC_KEY": "sk-ant-test"}), nil)
+		}, envWith(map[string]string{"MY_ANTHROPIC_KEY": "test-key"}), nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		if settings.APIKey != "sk-ant-test" {
+		if settings.APIKey != "test-key" {
 			t.Errorf("APIKey = %q", settings.APIKey)
-		}
-		if settings.APIKeyEnvVar != "ANTHROPIC_API_KEY" {
-			t.Errorf("APIKeyEnvVar = %q, want ANTHROPIC_API_KEY", settings.APIKeyEnvVar)
-		}
-	})
-
-	t.Run("unknown_provider_keeps_source_variable", func(t *testing.T) {
-		settings, err := ResolvePiSettings(PiSettingsInput{
-			Provider:  "some-proxy",
-			Model:     "some-proxy/model",
-			APIKeyEnv: "PROXY_KEY",
-		}, envWith(map[string]string{"PROXY_KEY": "secret"}), nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if settings.APIKeyEnvVar != "PROXY_KEY" {
-			t.Errorf("APIKeyEnvVar = %q, want PROXY_KEY", settings.APIKeyEnvVar)
 		}
 	})
 
@@ -394,9 +451,6 @@ func TestResolvePiSettings(t *testing.T) {
 		}
 		if settings.APIKey != "sk-openai-test" {
 			t.Errorf("APIKey = %q", settings.APIKey)
-		}
-		if settings.APIKeyEnvVar != "OPENAI_API_KEY" {
-			t.Errorf("APIKeyEnvVar = %q, want OPENAI_API_KEY", settings.APIKeyEnvVar)
 		}
 	})
 
@@ -547,21 +601,23 @@ func TestBuildPiArgs(t *testing.T) {
 		}
 	})
 
-	t.Run("api_key_falls_back_to_flag_for_unknown_provider", func(t *testing.T) {
+	t.Run("resolved_key_always_uses_runtime_override", func(t *testing.T) {
 		settings := baseSettings
-		settings.Provider = "custom-proxy"
 		settings.APIKey = "sk-test"
 		args := BuildPiArgs(RunOpts{}, settings, "")
 		assertContainsArg(t, args, "--api-key", "sk-test")
 	})
 
-	t.Run("api_key_in_environment_is_not_put_on_argv", func(t *testing.T) {
-		settings := baseSettings
-		settings.APIKey = "sk-test"
-		settings.APIKeyEnvVar = "ANTHROPIC_API_KEY"
-		args := BuildPiArgs(RunOpts{}, settings, "")
-		if containsArg(args, "--api-key") {
-			t.Errorf("args %v must not contain the key when an env var carries it", args)
+	t.Run("prompt_starting_with_at_is_not_a_file_arg", func(t *testing.T) {
+		args := BuildPiArgs(RunOpts{UserPrompt: "@alice please check"}, baseSettings, "")
+		if len(args) < 2 {
+			t.Fatalf("args too short: %v", args)
+		}
+		if args[len(args)-2] != "--" {
+			t.Fatalf("prompt must follow the -- separator: %v", args)
+		}
+		if !strings.HasPrefix(args[len(args)-1], "\n@") {
+			t.Errorf("prompt = %q, want a leading newline so Pi does not treat @ as a file", args[len(args)-1])
 		}
 	})
 }
@@ -598,31 +654,64 @@ func TestPiProcessEnv(t *testing.T) {
 		}
 	})
 
-	t.Run("credential_is_exported_under_provider_variable", func(t *testing.T) {
+	t.Run("pi_env_overrides_are_applied", func(t *testing.T) {
 		env := piProcessEnv(PiSettings{
-			APIKey:       "sk-test",
-			APIKeyEnvVar: "OPENROUTER_API_KEY",
-			ExtraEnv:     map[string]string{"HTTP_PROXY": "http://proxy:3128"},
+			ExtraEnv: map[string]string{"HTTP_PROXY": "http://proxy:3128"},
 		})
-		if !containsEnv(env, "OPENROUTER_API_KEY=sk-test") {
-			t.Error("credential env var missing")
-		}
 		if !containsEnv(env, "HTTP_PROXY=http://proxy:3128") {
 			t.Error("extra env missing")
 		}
 	})
 
-	t.Run("credential_wins_over_extra_env", func(t *testing.T) {
-		env := piProcessEnv(PiSettings{
-			APIKey:       "resolved",
-			APIKeyEnvVar: "ANTHROPIC_API_KEY",
-			ExtraEnv:     map[string]string{"ANTHROPIC_API_KEY": "stale"},
-		})
-		if !containsEnv(env, "ANTHROPIC_API_KEY=resolved") {
-			t.Error("resolved credential should override pi.env value")
+	t.Run("resolved_key_is_not_exported", func(t *testing.T) {
+		// The key travels on the command line so it outranks Pi's stored
+		// credential; it must not also be sprayed into the environment.
+		env := piProcessEnv(PiSettings{APIKey: "resolved"})
+		if containsEnv(env, "ANTHROPIC_API_KEY=resolved") {
+			t.Error("resolved key must not be exported by soda")
 		}
-		if containsEnv(env, "ANTHROPIC_API_KEY=stale") {
-			t.Error("stale pi.env value should be replaced")
+	})
+}
+
+func TestPiProviderEnvVars(t *testing.T) {
+	t.Run("uses_pi_canonical_provider_ids", func(t *testing.T) {
+		tests := map[string]string{
+			"moonshotai":    "MOONSHOT_API_KEY",
+			"kimi-coding":   "KIMI_API_KEY",
+			"opencode-go":   "OPENCODE_API_KEY",
+			"zai-coding-cn": "ZAI_CODING_CN_API_KEY",
+			"google":        "GEMINI_API_KEY",
+		}
+		for provider, want := range tests {
+			vars := PiProviderEnvVars(provider)
+			if len(vars) == 0 || vars[0] != want {
+				t.Errorf("PiProviderEnvVars(%q) = %v, want first entry %q", provider, vars, want)
+			}
+		}
+	})
+
+	t.Run("rejects_invented_aliases", func(t *testing.T) {
+		for _, provider := range []string{"gemini", "kimi", "moonshot", "zai-cn", "opencode-zen"} {
+			if vars := PiProviderEnvVars(provider); vars != nil {
+				t.Errorf("PiProviderEnvVars(%q) = %v; Pi does not accept this provider id", provider, vars)
+			}
+		}
+	})
+
+	t.Run("all_credential_vars_are_sorted_and_unique", func(t *testing.T) {
+		vars := PiAllCredentialEnvVars()
+		if len(vars) == 0 {
+			t.Fatal("expected credential variables")
+		}
+		seen := make(map[string]bool, len(vars))
+		for idx, name := range vars {
+			if seen[name] {
+				t.Errorf("%q duplicated", name)
+			}
+			seen[name] = true
+			if idx > 0 && vars[idx-1] > name {
+				t.Errorf("variables are not sorted: %q before %q", vars[idx-1], name)
+			}
 		}
 	})
 }
@@ -642,10 +731,37 @@ func TestClassifyPiExitError(t *testing.T) {
 	})
 
 	t.Run("unknown_provider_is_not_retryable", func(t *testing.T) {
-		err := classifyPiExitError(settings, errors.New("exit 1"), []byte(`{"status":"not_ready","reason":"provider_not_found"}`))
+		// Exact stderr from pi 1.8.0.
+		err := classifyPiExitError(settings, errors.New("exit 1"), []byte(`Error: Unknown provider "notreal". Use --list-models to see available providers/models.`+"\n"))
 		var te *TransientError
 		if errors.As(err, &te) {
-			t.Fatalf("provider_not_found must not be transient, got %v", err)
+			t.Fatalf("unknown provider must not be transient, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "notreal") && !strings.Contains(err.Error(), "anthropic") {
+			t.Errorf("error should name the provider: %v", err)
+		}
+	})
+
+	t.Run("no_models_available_is_not_retryable", func(t *testing.T) {
+		// Exact stderr from pi 1.8.0 when no provider has credentials.
+		err := classifyPiExitError(settings, errors.New("exit 1"), []byte("No models available. Use /login to log into a provider via OAuth or API key.\n"))
+		var te *TransientError
+		if errors.As(err, &te) {
+			t.Fatalf("no-models failure must not be transient, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "pi auth login") {
+			t.Errorf("error should suggest logging in: %v", err)
+		}
+	})
+
+	t.Run("invalid_credential_is_not_retryable", func(t *testing.T) {
+		err := classifyPiExitError(settings, errors.New("exit 1"), []byte(`Error: 401: {"message":"invalid api key"}`+"\n"))
+		var te *TransientError
+		if errors.As(err, &te) {
+			t.Fatalf("401 must not be transient, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "rejected the configured credential") {
+			t.Errorf("error should explain the credential problem: %v", err)
 		}
 	})
 
@@ -674,13 +790,14 @@ func TestClassifyPiExitError(t *testing.T) {
 
 func TestClassifyPiError(t *testing.T) {
 	tests := map[string]string{
-		"rate limit exceeded":  "rate_limit",
-		"HTTP 429":             "rate_limit",
-		"request timeout":      "timeout",
-		"HTTP 529":             "timeout",
-		"provider overloaded":  "overloaded",
-		"connection refused":   "connection",
-		"something unexpected": "unknown",
+		"rate limit exceeded":                 "rate_limit",
+		"HTTP 429":                            "rate_limit",
+		"request timeout":                     "timeout",
+		"HTTP 529":                            "timeout",
+		"provider overloaded":                 "overloaded",
+		"connection refused":                  "connection",
+		"connect ECONNREFUSED 127.0.0.1:8765": "connection",
+		"something unexpected":                "unknown",
 	}
 	for input, want := range tests {
 		t.Run(want+"_"+input, func(t *testing.T) {

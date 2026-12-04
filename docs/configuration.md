@@ -149,22 +149,34 @@ against (it requires a model). Credentials are resolved in this order:
 
 1. **`api_key_helper`** — soda executes the helper once per run and hands the
    key to Pi. Useful for keychain/vault integration; the secret never lands in
-   `soda.yaml`, the process table, or phase logs.
+   `soda.yaml` or phase logs.
 2. **`api_key_env`** — soda reads the named variable from its own environment.
 3. **Ambient** — when neither is set, Pi resolves credentials itself:
    `auth.json` in `agent_dir` (from `pi auth login`), the provider's own
    environment variable (e.g. `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`), or an
    OAuth subscription.
 
-`api_key_helper` and `api_key_env` are mutually exclusive. When a key is
-resolved for a known provider, soda delivers it through that provider's
-standard environment variable (`OPENAI_API_KEY`, `ZAI_API_KEY`, …); unknown
-providers fall back to the documented `--api-key` flag.
+`api_key_helper` and `api_key_env` are mutually exclusive. A resolved key is
+passed to Pi with `--api-key`, Pi's non-persistent runtime override. That
+matters: Pi otherwise prefers the credential stored by `pi auth login` over
+provider environment variables, so an environment-only handoff would let a
+stale login silently win. With `--api-key` the key you configure is the key Pi
+uses. The trade-off is that the key appears in the process's argument list on
+this host for the duration of a phase.
+
+When no key is configured, the sandbox still forwards the ambient credential
+variables Pi reads for every provider it knows about, so `provider: openai`
+works with `OPENAI_API_KEY` exported.
 
 `agent_dir` selects a specific Pi configuration directory. This is how you use
 a custom `models.json` (self-hosted or proxy endpoints) or a dedicated set of
 logged-in subscriptions. It is also passed explicitly when the sandbox is
 enabled, because the sandbox otherwise replaces `HOME`.
+
+`pi` cannot be combined with `sandbox.proxy.enabled`: Pi has no base-URL
+environment override, so proxied traffic would bypass the proxy. Point the
+provider at your proxy in `agent_dir/models.json` instead, or use the claude or
+opencode runner.
 
 ```yaml
 # Subscription login already stored by `pi auth login`
@@ -184,12 +196,14 @@ pi:
 
 SODA runs Pi with `--mode json --no-session --no-context-files --no-skills
 --no-mcp`: phase prompts and tool scoping come from `phases.yaml`, not from the
-project's `AGENTS.md`, installed Pi skills, or MCP servers. Pi has no
-`--json-schema`; the phase schema is appended to the system prompt and the
-final assistant JSON object is validated against it.
+project's `AGENTS.md`, installed Pi skills, or MCP servers. Installed Pi
+extensions still load, so keep machine-local extensions in mind when a phase
+behaves unexpectedly. Pi has no `--json-schema`; the phase schema is appended to
+the system prompt and the final assistant JSON object is validated against it.
 
-Use `runner: opencode` or `runner: claude` if a phase needs MCP servers — Pi
-does not support them.
+Use `runner: opencode` or `runner: claude` if a phase needs MCP servers — SODA
+does not configure MCP servers for Pi. (Pi itself supports MCP via `pi mcp`;
+`soda` passes `--no-mcp` so a user's own servers cannot leak into phase runs.)
 
 ---
 

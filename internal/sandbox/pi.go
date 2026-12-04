@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/decko/soda/internal/runner"
@@ -152,45 +153,47 @@ func resolvePiPaths(binary string) (resolved string, readPaths []string, err err
 	return resolved, readPaths, nil
 }
 
-// piEnv builds the environment for a sandboxed Pi process.
-// When proxyURL is non-empty, real credentials are NOT passed to the sandbox.
+// piEnv builds the environment for a sandboxed Pi process. It forwards pi.env
+// overrides, the ambient provider credentials Pi reads, and git credentials;
+// credentials resolved from soda.yaml travel on the command line instead.
 func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string, settings runner.PiSettings) []string {
-	env := []string{
-		"HOME=" + tmpDir,
-		"TMPDIR=" + tmpDir,
-		"LANG=" + envOrDefault("LANG", "en_US.UTF-8"),
+	overrides := map[string]string{
+		"HOME":   tmpDir,
+		"TMPDIR": tmpDir,
+		"LANG":   envOrDefault("LANG", "en_US.UTF-8"),
 	}
 
 	// PATH: include pi binary dir, standard paths.
 	pathDirs := []string{filepath.Dir(piBin)}
 	pathDirs = append(pathDirs, "/usr/local/bin", "/usr/bin", "/bin")
-	env = append(env, "PATH="+strings.Join(pathDirs, ":"))
+	overrides["PATH"] = strings.Join(pathDirs, ":")
 
-	if proxyURL != "" {
-		// Proxy mode: the proxy on the host side handles authentication.
-		env = append(env,
-			"ANTHROPIC_API_KEY=proxy-managed",
-			"ANTHROPIC_BASE_URL="+proxyURL,
-		)
-	} else {
-		// Direct mode: pi.env overrides and the resolved credential go
-		// through, then the ambient variables Pi itself reads.
-		for key, val := range settings.ExtraEnv {
-			env = append(env, key+"="+val)
+	// pi.env is explicit operator intent, so it wins over ambient values.
+	for key, val := range settings.ExtraEnv {
+		overrides[key] = val
+	}
+
+	// Forward the ambient credentials Pi itself reads, for every provider Pi
+	// knows about — not just Anthropic. Without this, a sandboxed run with
+	// `provider: openai` and OPENAI_API_KEY exported in soda's environment
+	// fails with "No API key found", while the standalone runner works.
+	//
+	// A resolved pi.api_key_helper/api_key_env key is NOT forwarded here: it
+	// travels on the command line (--api-key) so it outranks any stored
+	// auth.json credential, and so an ambient host key cannot shadow it.
+	for _, name := range runner.PiAllCredentialEnvVars() {
+		if _, set := overrides[name]; set {
+			continue
 		}
-		if settings.APIKey != "" && settings.APIKeyEnvVar != "" {
-			env = append(env, settings.APIKeyEnvVar+"="+settings.APIKey)
-		}
-		credentialVars := []string{
-			"ANTHROPIC_API_KEY",
-			"PI_API_KEY",
-		}
-		for _, key := range credentialVars {
-			if val := os.Getenv(key); val != "" {
-				env = append(env, key+"="+val)
-			}
+		if val := os.Getenv(name); val != "" {
+			overrides[name] = val
 		}
 	}
+
+	// Sandbox proxy mode is rejected for runner: pi (see config.ValidatePi):
+	// Pi has no ANTHROPIC_BASE_URL-style override, so traffic would bypass the
+	// proxy. proxyURL is accepted for interface symmetry only.
+	_ = proxyURL
 
 	// Git/GitHub credentials for submit, follow-up, and monitor phases.
 	gitVars := []string{
@@ -204,21 +207,42 @@ func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string, settings 
 		"GIT_COMMITTER_EMAIL",
 	}
 	for _, key := range gitVars {
+		if _, set := overrides[key]; set {
+			continue
+		}
 		if val := os.Getenv(key); val != "" {
-			env = append(env, key+"="+val)
+			overrides[key] = val
 		}
 	}
 
 	// If no GH_TOKEN is set, try to extract from gh CLI keyring.
-	if os.Getenv("GH_TOKEN") == "" && os.Getenv("GITHUB_TOKEN") == "" {
-		if token, err := exec.Command("gh", "auth", "token").Output(); err == nil {
-			if tok := strings.TrimSpace(string(token)); tok != "" {
-				env = append(env, "GH_TOKEN="+tok)
+	if _, set := overrides["GH_TOKEN"]; !set {
+		if _, set := overrides["GITHUB_TOKEN"]; !set {
+			if token, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+				if tok := strings.TrimSpace(string(token)); tok != "" {
+					overrides["GH_TOKEN"] = tok
+				}
 			}
 		}
 	}
 
-	return env
+	return envMapToSlice(overrides)
+}
+
+// envMapToSlice renders an environment map as sorted KEY=VALUE entries so the
+// sandboxed process sees exactly one value per variable.
+func envMapToSlice(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	entries := make([]string, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, key+"="+env[key])
+	}
+	return entries
 }
 
 // mapPiParseError wraps Pi errors into runner error types.

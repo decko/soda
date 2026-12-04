@@ -376,6 +376,12 @@ func (c *Config) ValidatePi() error {
 	if c.Pi.Provider != "" && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: provider %q requires a model; set pi.model or the top-level model", c.Pi.Provider)
 	}
+	// Pi has no base-URL override for built-in providers (only models.json),
+	// so the sandbox proxy cannot intercept its traffic. Fail closed instead
+	// of letting requests bypass the proxy's budget and logging controls.
+	if c.Sandbox.Enabled && c.Sandbox.Proxy.Enabled {
+		return fmt.Errorf("pi: sandbox.proxy is not supported with runner: pi (Pi ignores base-URL environment overrides); disable sandbox.proxy, point the provider at your proxy in agent_dir/models.json, or use the claude/opencode runner")
+	}
 	return nil
 }
 

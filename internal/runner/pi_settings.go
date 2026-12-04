@@ -1,27 +1,29 @@
 package runner
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
+	"time"
 )
 
 // PiSettings carries everything the Pi CLI needs beyond a phase's prompts:
-// which provider and model to use, where Pi keeps its configuration and
-// credentials, and how an API key should be delivered to the child process.
+// which provider and model to use, where Pi keeps its configuration, and the
+// credential soda should force onto the run.
 //
 // It is resolved once per run (see ResolvePiSettings) and shared by both the
 // standalone PiRunner and the sandbox PiAdapter so both paths build identical
 // command lines.
 type PiSettings struct {
-	Binary       string            // resolved pi executable (or binary name looked up in PATH)
-	Provider     string            // pi --provider; restricts --model lookup
-	Model        string            // pi --model; may be "provider/id"
-	AgentDir     string            // pi --agent-dir; holds auth.json and models.json
-	APIKey       string            // resolved key; empty = let Pi resolve it (auth.json / env)
-	APIKeyEnvVar string            // env var used to hand APIKey to Pi; empty = pass --api-key
-	ExtraEnv     map[string]string // additional environment for the Pi process
+	Binary   string            // resolved pi executable (or binary name looked up in PATH)
+	Provider string            // pi --provider; restricts --model lookup
+	Model    string            // pi --model; may be "provider/id"
+	AgentDir string            // pi --agent-dir; holds auth.json and models.json
+	APIKey   string            // resolved key passed via --api-key; empty = let Pi resolve credentials
+	ExtraEnv map[string]string // additional environment for the Pi process
 }
 
 // PiSettingsInput is the raw, user-supplied configuration for Pi. It mirrors
@@ -37,64 +39,102 @@ type PiSettingsInput struct {
 	ExtraEnv     map[string]string // extra environment for the Pi process
 }
 
-// piAPIKeyEnvVars maps Pi provider IDs to the environment variable Pi reads
-// that provider's API key from. Resolved keys are delivered through the
-// environment whenever the provider is known, so the secret never shows up in
-// the process table. Providers absent from this table still work — their key
-// is passed with --api-key instead.
-var piAPIKeyEnvVars = map[string]string{
-	"anthropic":         "ANTHROPIC_API_KEY",
-	"ant-ling":          "ANT_LING_API_KEY",
-	"antling":           "ANT_LING_API_KEY",
-	"openai":            "OPENAI_API_KEY",
-	"deepseek":          "DEEPSEEK_API_KEY",
-	"nvidia":            "NVIDIA_API_KEY",
-	"google":            "GEMINI_API_KEY",
-	"gemini":            "GEMINI_API_KEY",
-	"github-copilot":    "COPILOT_GITHUB_TOKEN",
-	"copilot":           "COPILOT_GITHUB_TOKEN",
-	"mistral":           "MISTRAL_API_KEY",
-	"groq":              "GROQ_API_KEY",
-	"cerebras":          "CEREBRAS_API_KEY",
-	"xai":               "XAI_API_KEY",
-	"openrouter":        "OPENROUTER_API_KEY",
-	"vercel":            "AI_GATEWAY_API_KEY",
-	"vercel-ai-gateway": "AI_GATEWAY_API_KEY",
-	"zai":               "ZAI_API_KEY",
-	"zai-cn":            "ZAI_CODING_CN_API_KEY",
-	"opencode":          "OPENCODE_API_KEY",
-	"opencode-zen":      "OPENCODE_API_KEY",
-	"radius":            "RADIUS_API_KEY",
-	"typesafe":          "TYPESAFE_API_KEY",
-	"huggingface":       "HF_TOKEN",
-	"fireworks":         "FIREWORKS_API_KEY",
-	"together":          "TOGETHER_API_KEY",
-	"baseten":           "BASETEN_API_KEY",
-	"kimi":              "KIMI_API_KEY",
-	"meta":              "META_API_KEY",
-	"minimax":           "MINIMAX_API_KEY",
-	"minimax-cn":        "MINIMAX_CN_API_KEY",
-	"moonshot":          "MOONSHOT_API_KEY",
-	"xiaomi":            "XIAOMI_API_KEY",
-	"together-ai":       "TOGETHER_API_KEY",
-	"fireworks-ai":      "FIREWORKS_API_KEY",
-	"gemini-cli":        "GEMINI_API_KEY",
+// piAPIKeyHelperTimeout bounds how long a key helper may run. A hung
+// keychain/vault helper must not wedge the pipeline.
+const piAPIKeyHelperTimeout = 30 * time.Second
+
+// piProviderEnvVars maps Pi provider IDs to the environment variables Pi reads
+// credentials from. IDs and variables mirror Pi's own env-api-keys table
+// (packages/ai/src/env-api-keys.ts) — Pi rejects unknown provider IDs, so
+// aliases are deliberately absent.
+//
+// soda no longer *delivers* resolved keys this way: Pi resolves environment
+// variables after a stored auth.json credential, so a helper/env key would
+// silently lose to a previous `pi auth login`. Resolved keys are passed with
+// --api-key instead (Pi's highest-priority, non-persistent override). The table
+// exists so the sandbox adapter can forward ambient credentials for the
+// provider the user selected.
+var piProviderEnvVars = map[string][]string{
+	"anthropic":                     {"ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_OAUTH_TOKEN", "ANTHROPIC_API_KEY"},
+	"ant-ling":                      {"ANT_LING_API_KEY"},
+	"openai":                        {"OPENAI_API_KEY"},
+	"azure":                         {"AZURE_OPENAI_API_KEY"},
+	"nvidia":                        {"NVIDIA_API_KEY"},
+	"deepseek":                      {"DEEPSEEK_API_KEY"},
+	"google":                        {"GEMINI_API_KEY"},
+	"google-vertex":                 {"GOOGLE_CLOUD_API_KEY"},
+	"groq":                          {"GROQ_API_KEY"},
+	"cerebras":                      {"CEREBRAS_API_KEY"},
+	"xai":                           {"XAI_API_KEY"},
+	"typesafe":                      {"TYPESAFE_API_KEY"},
+	"radius":                        {"RADIUS_API_KEY"},
+	"openrouter":                    {"OPENROUTER_API_KEY"},
+	"vercel-ai-gateway":             {"AI_GATEWAY_API_KEY"},
+	"zai":                           {"ZAI_API_KEY"},
+	"zai-coding-cn":                 {"ZAI_CODING_CN_API_KEY"},
+	"mistral":                       {"MISTRAL_API_KEY"},
+	"minimax":                       {"MINIMAX_API_KEY"},
+	"minimax-cn":                    {"MINIMAX_CN_API_KEY"},
+	"moonshotai":                    {"MOONSHOT_API_KEY"},
+	"moonshotai-cn":                 {"MOONSHOT_API_KEY"},
+	"huggingface":                   {"HF_TOKEN"},
+	"fireworks":                     {"FIREWORKS_API_KEY"},
+	"together":                      {"TOGETHER_API_KEY"},
+	"baseten":                       {"BASETEN_API_KEY"},
+	"opencode":                      {"OPENCODE_API_KEY"},
+	"opencode-go":                   {"OPENCODE_API_KEY"},
+	"kimi-coding":                   {"KIMI_API_KEY"},
+	"meta":                          {"META_API_KEY"},
+	"cloudflare-workers-ai":         {"CLOUDFLARE_API_KEY"},
+	"cloudflare-ai-gateway":         {"CLOUDFLARE_API_KEY"},
+	"xiaomi":                        {"XIAOMI_API_KEY"},
+	"xiaomi-token-plan-cn":          {"XIAOMI_TOKEN_PLAN_CN_API_KEY"},
+	"xiaomi-token-plan-ams":         {"XIAOMI_TOKEN_PLAN_AMS_API_KEY"},
+	"xiaomi-token-plan-sgp":         {"XIAOMI_TOKEN_PLAN_SGP_API_KEY"},
+	"github-copilot":                {"COPILOT_GITHUB_TOKEN"},
+	"qwen-token-plan":               {"QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"},
+	"qwen-token-plan-cn":            {"QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"},
+	"qwen-token-plan-individual":    {"QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"},
+	"qwen-token-plan-individual-cn": {"QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY"},
 }
 
-// PiAPIKeyEnvVar returns the environment variable Pi reads an API key from for
-// the given provider, or "" when the provider is not in the known table.
-func PiAPIKeyEnvVar(provider string) string {
-	return piAPIKeyEnvVars[strings.ToLower(strings.TrimSpace(provider))]
+// PiProviderEnvVars returns the credential environment variables Pi reads for
+// the given provider, or nil when the provider is not in the known table.
+func PiProviderEnvVars(provider string) []string {
+	return piProviderEnvVars[strings.ToLower(strings.TrimSpace(provider))]
+}
+
+// PiAllCredentialEnvVars returns every credential environment variable Pi can
+// read, sorted and de-duplicated. The sandbox adapter uses it to forward
+// ambient credentials without leaking unrelated secrets into the sandbox.
+func PiAllCredentialEnvVars() []string {
+	seen := make(map[string]bool)
+	var vars []string
+	for _, names := range piProviderEnvVars {
+		for _, name := range names {
+			if !seen[name] {
+				seen[name] = true
+				vars = append(vars, name)
+			}
+		}
+	}
+	sort.Strings(vars)
+	return vars
 }
 
 // ResolvePiSettings validates the Pi configuration and resolves the API key
-// (if any) that should be handed to the child process.
+// (if any) that should be forced onto the child process.
 //
 // Credential precedence:
 //  1. api_key_helper — executed once per run; its stdout is the key.
 //  2. api_key_env — the named variable in soda's own environment.
-//  3. neither — Pi resolves credentials itself (agent_dir auth.json, or its
-//     own provider environment variables / OAuth login).
+//  3. neither — Pi resolves credentials itself (agent_dir auth.json, its own
+//     provider environment variables, or an OAuth login).
+//
+// A resolved key is passed with --api-key rather than through the provider's
+// environment variable: Pi checks the runtime override first, then the stored
+// auth.json credential, then the environment. Delivering via env would let a
+// stale `pi auth login` credential silently win over the configured key.
 //
 // Configuring both api_key_helper and api_key_env is rejected so the operator
 // never has to guess which one won.
@@ -120,8 +160,8 @@ func ResolvePiSettings(in PiSettingsInput, getenv func(string) string, runHelper
 		return PiSettings{}, fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}
 
-	// pi refuses --provider without --model, so fail here with a clearer
-	// message than the CLI's own diagnostic.
+	// pi refuses --provider and --api-key without --model, so fail here with a
+	// clearer message than the CLI's own diagnostic.
 	if settings.Provider != "" && settings.Model == "" {
 		return PiSettings{}, fmt.Errorf("pi: provider %q requires a model; set pi.model (or the top-level model)", settings.Provider)
 	}
@@ -146,26 +186,32 @@ func ResolvePiSettings(in PiSettingsInput, getenv func(string) string, runHelper
 		settings.APIKey = key
 	}
 
-	if settings.APIKey != "" {
-		// Prefer handing the key over through the provider's environment
-		// variable: --api-key values are visible in the process table and in
-		// crash reports.
-		settings.APIKeyEnvVar = PiAPIKeyEnvVar(settings.Provider)
-		if settings.APIKeyEnvVar == "" && envName != "" {
-			settings.APIKeyEnvVar = envName
-		}
-		if settings.APIKeyEnvVar == "" && settings.Model == "" {
-			return PiSettings{}, fmt.Errorf("pi: a resolved API key needs pi.model (or pi.provider) so it can be delivered")
-		}
+	if settings.APIKey != "" && settings.Model == "" {
+		return PiSettings{}, fmt.Errorf("pi: a resolved API key needs pi.model (or a top-level model) because pi requires --model with --api-key")
 	}
 
 	return settings, nil
 }
 
-// runPiAPIKeyHelper executes the helper script and returns its stdout.
+// runPiAPIKeyHelper executes the helper script with a bounded timeout and
+// returns its stdout. Stderr is included in the error so a failing keychain or
+// vault integration is diagnosable.
 func runPiAPIKeyHelper(helper string) (string, error) {
-	out, err := exec.Command(helper).Output()
+	ctx, cancel := context.WithTimeout(context.Background(), piAPIKeyHelperTimeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, helper)
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+
+	out, err := cmd.Output()
 	if err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("timed out after %s", piAPIKeyHelperTimeout)
+		}
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return "", fmt.Errorf("%w: %s", err, msg)
+		}
 		return "", err
 	}
 	return string(out), nil
@@ -195,7 +241,8 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 		// SODA owns the context window: no AGENTS.md discovery, no skills.
 		"--no-context-files",
 		"--no-skills",
-		// SODA has no Pi MCP support; keep server tools out of the session.
+		// SODA does not configure MCP servers for Pi; keep the user's own
+		// server tools out of phase runs.
 		"--no-mcp",
 	}
 
@@ -230,15 +277,23 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 		fmt.Fprintf(os.Stderr, "pi runner: warning: no Pi equivalent for tools %v; omitting\n", dropped)
 	}
 
-	// The key goes through the environment when we know the provider's
-	// variable; otherwise fall back to the documented CLI override.
-	if settings.APIKey != "" && settings.APIKeyEnvVar == "" {
+	// A resolved key goes through Pi's runtime override: it outranks both the
+	// stored auth.json credential and provider environment variables, which is
+	// what makes soda's credential configuration authoritative.
+	if settings.APIKey != "" {
 		args = append(args, "--api-key", settings.APIKey)
 	}
 
 	// "--" stops option parsing so prompts beginning with "-" stay positional.
 	if opts.UserPrompt != "" {
-		args = append(args, "--", opts.UserPrompt)
+		prompt := opts.UserPrompt
+		// Pi treats a positional argument starting with "@" as a file to
+		// attach, even after "--". A leading newline keeps ticket text that
+		// starts with "@" (mentions, addresses) as prompt content.
+		if strings.HasPrefix(prompt, "@") {
+			prompt = "\n" + prompt
+		}
+		args = append(args, "--", prompt)
 	}
 
 	return args
@@ -275,7 +330,7 @@ func PiTools(tools []string) (mapped []string, dropped []string) {
 // MapPiToolName maps a runner-level tool name to the Pi-equivalent built-in
 // tool name. Parameterized names (e.g. "Bash(git:*)") map to their base tool
 // because Pi has no fine-grained command scoping. Unknown tool names are
-// returned unchanged (callers filter against Pi's tool list).
+// returned lowercased (callers filter against Pi's tool list).
 func MapPiToolName(tool string) string {
 	mapping := map[string]string{
 		"Read":   "read",

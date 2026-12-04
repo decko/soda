@@ -127,12 +127,11 @@ func TestPiAdapterBuildArgs(t *testing.T) {
 
 func TestPiAdapterBuildEnv(t *testing.T) {
 	adapter := fakePiAdapter(t, func(settings *runner.PiSettings) {
-		settings.APIKey = "sk-provider-key"
-		settings.APIKeyEnvVar = "ANTHROPIC_API_KEY"
+		settings.APIKey = "resolved-key"
 		settings.ExtraEnv = map[string]string{"HTTPS_PROXY": "http://proxy:3128"}
 	})
 
-	t.Run("direct_mode_passes_configured_credential", func(t *testing.T) {
+	t.Run("sandbox_environment_basics", func(t *testing.T) {
 		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
 		envMap := toEnvMap(adapter.BuildEnv(opts, "/tmp/sandbox", ""))
 
@@ -142,23 +141,68 @@ func TestPiAdapterBuildEnv(t *testing.T) {
 		if envMap["TMPDIR"] != "/tmp/sandbox" {
 			t.Errorf("TMPDIR = %q, want /tmp/sandbox", envMap["TMPDIR"])
 		}
-		if envMap["ANTHROPIC_API_KEY"] != "sk-provider-key" {
-			t.Errorf("ANTHROPIC_API_KEY = %q, want sk-provider-key", envMap["ANTHROPIC_API_KEY"])
-		}
 		if envMap["HTTPS_PROXY"] != "http://proxy:3128" {
 			t.Errorf("HTTPS_PROXY = %q, want http://proxy:3128", envMap["HTTPS_PROXY"])
 		}
 	})
 
-	t.Run("proxy_mode_does_not_leak_real_key", func(t *testing.T) {
+	t.Run("resolved_key_does_not_travel_in_env", func(t *testing.T) {
+		// The key is passed with --api-key so it outranks a stored auth.json
+		// credential; exporting it here would reintroduce the precedence bug.
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(adapter.BuildEnv(opts, "/tmp/sandbox", ""))
+		if envMap["ANTHROPIC_API_KEY"] == "resolved-key" {
+			t.Error("resolved key must not be exported into the sandbox")
+		}
+	})
+
+	t.Run("ambient_provider_credentials_are_forwarded", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "sk-or-ambient")
+		openrouter := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.Provider = "openrouter"
+			settings.Model = "openrouter/some-model"
+		})
+
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(openrouter.BuildEnv(opts, "/tmp/sandbox", ""))
+		if envMap["OPENROUTER_API_KEY"] != "sk-or-ambient" {
+			t.Errorf("OPENROUTER_API_KEY = %q, want the ambient value", envMap["OPENROUTER_API_KEY"])
+		}
+	})
+
+	t.Run("pi_env_wins_over_ambient_and_is_not_duplicated", func(t *testing.T) {
+		t.Setenv("ANTHROPIC_API_KEY", "host-value")
+		explicit := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.ExtraEnv = map[string]string{"ANTHROPIC_API_KEY": "pi-env-value"}
+		})
+
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		env := explicit.BuildEnv(opts, "/tmp/sandbox", "")
+		envMap := toEnvMap(env)
+		if envMap["ANTHROPIC_API_KEY"] != "pi-env-value" {
+			t.Errorf("ANTHROPIC_API_KEY = %q, want pi-env-value", envMap["ANTHROPIC_API_KEY"])
+		}
+		count := 0
+		for _, entry := range env {
+			if strings.HasPrefix(entry, "ANTHROPIC_API_KEY=") {
+				count++
+			}
+		}
+		if count != 1 {
+			t.Errorf("ANTHROPIC_API_KEY appears %d times, want 1", count)
+		}
+	})
+
+	t.Run("proxy_url_is_not_advertised", func(t *testing.T) {
+		// runner: pi + sandbox.proxy is rejected by config validation (Pi has
+		// no base-URL override); the adapter must not pretend otherwise.
 		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
 		envMap := toEnvMap(adapter.BuildEnv(opts, "/tmp/sandbox", "http://127.0.0.1:8080"))
-
-		if envMap["ANTHROPIC_API_KEY"] == "sk-provider-key" {
-			t.Error("proxy mode must not pass the real credential")
+		if _, ok := envMap["ANTHROPIC_BASE_URL"]; ok {
+			t.Error("ANTHROPIC_BASE_URL must not be set: Pi ignores it")
 		}
-		if envMap["ANTHROPIC_BASE_URL"] != "http://127.0.0.1:8080" {
-			t.Errorf("ANTHROPIC_BASE_URL = %q, want http://127.0.0.1:8080", envMap["ANTHROPIC_BASE_URL"])
+		if envMap["ANTHROPIC_API_KEY"] == "proxy-managed" {
+			t.Error("proxy placeholder credential must not be set")
 		}
 	})
 

@@ -1049,7 +1049,16 @@ func checkPiAuth(env *doctorEnv) checkResult {
 	}
 
 	// Delegate to Pi: it knows about auth.json, OAuth subscriptions, and
-	// provider environment variables.
+	// provider environment variables. Pi requires a provider or model to run
+	// this check, and soda cannot name a provider it does not know.
+	if cfg.Pi.Provider == "" && cfg.EffectivePiModel() == "" {
+		return checkResult{
+			name:    name,
+			skipped: true,
+			detail:  "no provider or model configured; Pi will use its default model",
+		}
+	}
+
 	args := []string{"auth", "check", "--json", "--no-refresh"}
 	if cfg.Pi.Provider != "" {
 		args = append(args, "--provider", cfg.Pi.Provider)
@@ -1068,7 +1077,8 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		AuthType string `json:"authType"`
 		Reason   string `json:"reason"`
 	}
-	if jsonErr := json.Unmarshal([]byte(out), &status); jsonErr != nil {
+	// RunCmd merges stderr into stdout, so warnings can precede the JSON.
+	if jsonErr := json.Unmarshal(jsonObjectFromOutput(out), &status); jsonErr != nil {
 		if err != nil {
 			return checkResult{
 				name:     name,
@@ -1119,6 +1129,18 @@ func checkPiAuth(env *doctorEnv) checkResult {
 			fix:      fmt.Sprintf("set pi.api_key_helper, pi.api_key_env, or run: pi auth login %s", provider),
 		}
 	}
+}
+
+// jsonObjectFromOutput extracts the first JSON object from command output that
+// may also contain diagnostics: doctorEnv.RunCmd captures stderr alongside
+// stdout, and Pi writes warnings to stderr before its JSON result.
+func jsonObjectFromOutput(out string) []byte {
+	start := strings.IndexByte(out, '{')
+	end := strings.LastIndexByte(out, '}')
+	if start < 0 || end <= start {
+		return nil
+	}
+	return []byte(out[start : end+1])
 }
 
 // checkOpencode verifies that the Opencode coding agent CLI is available in PATH.

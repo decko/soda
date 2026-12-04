@@ -16,8 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `agent_dir` (`--agent-dir`, for `auth.json` and custom `models.json`),
   `api_key_env` (key read from soda's environment), `api_key_helper`
   (executable that prints the key), and `env` (extra environment for the Pi
-  process). Resolved keys are delivered through the provider's standard
-  environment variable so they never appear in the process table.
+  process). A resolved key is passed with Pi's `--api-key` runtime override so
+  it outranks a credential stored by `pi auth login`.
 - **`soda doctor` pi-auth check** — verifies the configured credential source
   (helper executable, environment variable, or `pi auth check --provider …`
   for ambient logins) when `runner: pi`.
@@ -46,6 +46,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   argument builder, writes the system prompt into the sandbox temp directory,
   and passes the host `agent_dir` explicitly because the sandbox rewrites
   `HOME`.
+- **Sandbox credential forwarding** — ambient provider keys (`OPENAI_API_KEY`,
+  `OPENROUTER_API_KEY`, …) are forwarded for every provider Pi knows, `pi.env`
+  wins over ambient values, and each variable appears exactly once.
+- **`sandbox.proxy` with `runner: pi` is rejected** with an actionable error:
+  Pi ignores base-URL environment overrides, so proxied traffic would bypass
+  the proxy's budget and logging controls.
+- **Large stream lines** — the JSONL reader accepts multi-megabyte lines
+  (tool-call arguments and `agent_end` embed whole files) and reports a
+  truncated stream as a parse/transient failure instead of an uncategorized one.
+- **Pi error classification** — missing credentials, unknown providers, and
+  "No models available" fail fast using Pi's real stderr strings; provider
+  failures reported on a failed assistant turn (429/529) stay retryable.
+- **Prompts starting with `@`** are no longer interpreted by Pi as file
+  arguments.
+- **Budget enforcement** samples the in-flight message cost, so a long
+  tool-heavy turn cannot overshoot the phase budget before cancellation.
 
 ## [0.8.0] — "Many Hands" - 2026-07-01
 

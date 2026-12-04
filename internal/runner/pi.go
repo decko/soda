@@ -142,26 +142,42 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 	wg.Add(2)
 
 	var costAccumulator float64
-	var costMu sync.Mutex
 	budgetExceeded := false
 
 	go func() {
 		defer wg.Done()
 		scanner := newLineScanner(stdout)
+		// Budget accounting: message_end costs are final for a message, while
+		// message_update carries the running total for the message in flight.
+		// Sampling both bounds overshoot inside long tool-heavy turns.
+		var completedCost, inFlightCost float64
 		for scanner.Scan() {
 			line := scanner.Bytes()
 			outputBuf.Write(line)
 			outputBuf.Write([]byte("\n"))
 
-			// Budget enforcement: check cost from message_end events.
 			if opts.MaxBudgetUSD > 0 {
 				var event PiEvent
-				if json.Unmarshal(line, &event) == nil && event.Type == "message_end" && event.Message != nil && event.Message.Usage != nil && event.Message.Usage.Cost != nil {
-					costMu.Lock()
-					costAccumulator += event.Message.Usage.Cost.Total
-					exceeded := costAccumulator >= opts.MaxBudgetUSD
-					costMu.Unlock()
-					if exceeded {
+				if json.Unmarshal(line, &event) == nil {
+					switch event.Type {
+					case "message_start":
+						if event.Message != nil && event.Message.Role == "assistant" {
+							inFlightCost = 0
+						}
+					case "message_update":
+						if event.Usage != nil && event.Usage.Cost != nil {
+							inFlightCost = event.Usage.Cost.Total
+						}
+					case "message_end":
+						if event.Message != nil && event.Message.Role == "assistant" &&
+							event.Message.Usage != nil && event.Message.Usage.Cost != nil {
+							completedCost += event.Message.Usage.Cost.Total
+							inFlightCost = 0
+						}
+					}
+
+					costAccumulator = completedCost + inFlightCost
+					if costAccumulator >= opts.MaxBudgetUSD {
 						budgetExceeded = true
 						if budgetCancel != nil {
 							budgetCancel()
@@ -189,7 +205,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			stdoutErr = fmt.Errorf("pi runner: scan stdout: %w", err)
+			// A truncated stream must surface as a parse failure (a tracked
+			// retry category), not as an uncategorized error.
+			stdoutErr = &ParseError{Err: fmt.Errorf("pi runner: scan stdout: %w", err)}
 		}
 	}()
 
@@ -211,10 +229,12 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 
 	// Budget exceeded takes precedence over stdout drain errors — we must
 	// always revert the worktree when the budget is blown, even if the
-	// stdout scanner also failed (e.g., line exceeded 1MB buffer).
+	// stdout scanner also failed (e.g. line exceeded the buffer limit).
 	if budgetExceeded {
-		revertWorktree(opts.WorkDir)
+		// Let the killed process group finish before reverting, so a tool
+		// child cannot write into the worktree after the revert runs.
 		cmd.Wait()
+		revertWorktree(opts.WorkDir)
 		return nil, &TransientError{
 			Reason: "budget_exceeded",
 			Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f)", costAccumulator, opts.MaxBudgetUSD),
@@ -278,19 +298,10 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 }
 
 // piProcessEnv returns the environment for the Pi process: the parent
-// environment, plus pi.env overrides, plus the resolved credential under the
-// provider's own variable name.
+// environment with pi.env overrides applied. Resolved credentials travel on the
+// command line (--api-key), not in the environment.
 func piProcessEnv(settings PiSettings) []string {
-	overrides := make(map[string]string, len(settings.ExtraEnv)+1)
-	for key, val := range settings.ExtraEnv {
-		overrides[key] = val
-	}
-	// Credentials win over pi.env so a stale value cannot shadow the
-	// configured key.
-	if settings.APIKey != "" && settings.APIKeyEnvVar != "" {
-		overrides[settings.APIKeyEnvVar] = settings.APIKey
-	}
-	return mergeEnv(os.Environ(), overrides)
+	return mergeEnv(os.Environ(), settings.ExtraEnv)
 }
 
 // mergeEnv returns base with the override keys replaced by their new values.
@@ -350,14 +361,17 @@ func classifyPiExitError(settings PiSettings, waitErr error, stderr []byte) erro
 	stderrText := string(stderr)
 	stderrLower := strings.ToLower(stderrText)
 
-	// Configuration / credential failures: not retryable.
+	// Configuration / credential failures: not retryable. Patterns match the
+	// exact strings Pi 1.8.0 writes on failure.
 	configPatterns := []struct {
 		substrings []string
 		message    string
 	}{
-		{[]string{"no api key found", "no available models", "credentials_not_configured"}, credentialsHint(settings)},
-		{[]string{"provider_not_found"}, fmt.Sprintf("pi: provider %q is not known to Pi; check pi.provider or pi.agent_dir/models.json", settings.Provider)},
-		{[]string{"no model", "model not found", "unknown model"}, fmt.Sprintf("pi: model %q is not available for provider %q; check pi.model", settings.Model, settings.Provider)},
+		{[]string{"no api key found", "no models available", "credentials_not_configured"}, credentialsHint(settings)},
+		{[]string{"unknown provider", "provider_not_found"}, fmt.Sprintf("provider %q is not known to Pi; check pi.provider (and pi.agent_dir/models.json for custom providers)", settings.Provider)},
+		{[]string{"unknown model", "model not found", "no model"}, fmt.Sprintf("model %q is not available for provider %q; check pi.model", settings.Model, settings.Provider)},
+		{[]string{"invalid api key", "invalid_api_key", "401:", "401 unauthorized", "unauthorized"}, "the provider rejected the configured credential; check pi.api_key_helper/api_key_env or run: pi auth login <provider>"},
+		{[]string{"auth checks require"}, "pi auth check needs --provider or --model; set pi.provider (or pi.model) in soda.yaml"},
 	}
 	for _, pattern := range configPatterns {
 		for _, sub := range pattern.substrings {
@@ -441,10 +455,14 @@ func (lb *piLimitedBuffer) Write(p []byte) (int, error) {
 func (lb *piLimitedBuffer) Bytes() []byte { return lb.buf }
 func (lb *piLimitedBuffer) Len() int      { return len(lb.buf) }
 
-// newLineScanner creates a bufio.Scanner configured for JSONL parsing with
-// a 1MB max line size.
+// newLineScanner creates a bufio.Scanner configured for JSONL parsing.
+//
+// The token limit is generous on purpose: Pi's agent_end record embeds the full
+// message array and a write tool call embeds entire file contents, so a single
+// line can reach tens of megabytes on a real coding session. The limit is
+// bounded by the 50 MB stdout cap enforced by piLimitedBuffer.
 func newLineScanner(r interface{ Read([]byte) (int, error) }) *bufio.Scanner {
 	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	scanner.Buffer(make([]byte, 0, 64*1024), 64*1024*1024)
 	return scanner
 }

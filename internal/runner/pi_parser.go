@@ -1,9 +1,9 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -127,8 +127,7 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 	var finalText string
 	var streamedText strings.Builder
 
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024) // 1MB max line
+	scanner := newLineScanner(bytes.NewReader(data))
 
 	var lastErr error
 	for scanner.Scan() {
@@ -159,15 +158,7 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 					}
 				}
 			case "error":
-				reason := classifyPiError(update.Error)
-				if reason != "unknown" {
-					lastErr = &TransientError{
-						Reason: reason,
-						Err:    fmt.Errorf("pi: %s", update.Error),
-					}
-				} else {
-					lastErr = &SemanticError{Message: "pi: " + update.Error}
-				}
+				lastErr = preferPiError(lastErr, piErrorFromMessage(update.Error))
 			}
 
 		case "message_end":
@@ -192,13 +183,17 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 			}
 			switch msg.StopReason {
 			case "error":
+				// Pi's normal loop reports provider failures as a failed
+				// assistant turn, not as message_update error events. Keep
+				// infra failures retryable: classify before treating the turn
+				// as a semantic failure.
 				message := msg.ErrorMessage
 				if message == "" {
 					message = "assistant turn failed"
 				}
-				lastErr = &SemanticError{Message: "pi: " + message}
+				lastErr = preferPiError(lastErr, piErrorFromMessage(message))
 			case "aborted":
-				lastErr = &SemanticError{Message: "pi: run aborted"}
+				lastErr = preferPiError(lastErr, &SemanticError{Message: "pi: run aborted"})
 			default:
 				// A completed assistant turn supersedes earlier transient
 				// failures: Pi retries provider errors internally.
@@ -222,16 +217,11 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 
 		case "agent_settled":
 			if event.Aborted != nil && *event.Aborted {
-				lastErr = &SemanticError{Message: "pi: run aborted before settling"}
+				lastErr = preferPiError(lastErr, &SemanticError{Message: "pi: run aborted before settling"})
 			}
 
 		case "error":
-			reason := classifyPiError(event.Error)
-			if reason != "unknown" {
-				lastErr = &TransientError{Reason: reason, Err: fmt.Errorf("pi: %s", event.Error)}
-			} else {
-				lastErr = &ParseError{Err: fmt.Errorf("pi: %s", event.Error)}
-			}
+			lastErr = preferPiError(lastErr, piErrorFromMessage(event.Error))
 		}
 	}
 
@@ -309,6 +299,55 @@ func ValidatePiOutput(output json.RawMessage, schemaJSON string) error {
 	return nil
 }
 
+// piAuthError reports whether a Pi error message describes an authentication or
+// authorization failure. Those are never fixed by retrying.
+func piAuthError(message string) bool {
+	lower := strings.ToLower(message)
+	patterns := []string{"invalid api key", "invalid_api_key", "unauthorized", "401:", "401 unauthorized", "authentication failed", "authentication required"}
+	for _, pattern := range patterns {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
+// piErrorFromMessage classifies a Pi error string. Recognised infrastructure
+// failures stay retryable; authentication failures surface as a plain error so
+// the pipeline fails fast with the credential problem; everything else is a
+// semantic failure the pipeline can feed back to the model.
+func piErrorFromMessage(message string) error {
+	if message == "" {
+		message = "unspecified agent error"
+	}
+	if piAuthError(message) {
+		return fmt.Errorf("pi: provider rejected the credential: %s (check pi.api_key_helper/api_key_env, or run: pi auth login <provider>)", message)
+	}
+	if reason := classifyPiError(message); reason != "unknown" {
+		return &TransientError{Reason: reason, Err: fmt.Errorf("pi: %s", message)}
+	}
+	return &SemanticError{Message: "pi: " + message}
+}
+
+// preferPiError keeps a transient classification when a later semantic or
+// parse error describes the same failure. Pi's retry loop can emit both for one
+// fault (auto_retry_end{success:false} followed by a message_end with
+// stopReason "error"), and the transient category is the one that schedules a
+// retry instead of a prompt rewrite.
+func preferPiError(current, next error) error {
+	if current == nil || next == nil {
+		return next
+	}
+	var currentTransient *TransientError
+	if errors.As(current, &currentTransient) {
+		var nextTransient *TransientError
+		if !errors.As(next, &nextTransient) {
+			return current
+		}
+	}
+	return next
+}
+
 // classifyPiError maps Pi error messages to transient error reason categories.
 func classifyPiError(msg string) string {
 	lower := strings.ToLower(msg)
@@ -320,7 +359,7 @@ func classifyPiError(msg string) string {
 		{[]string{"rate limit", " 429", "too many requests"}, "rate_limit"},
 		{[]string{"timeout", " 504", " 529"}, "timeout"},
 		{[]string{"overloaded", " 500", " 502", " 503", "server error", "internal error"}, "overloaded"},
-		{[]string{"connection refused", "econnreset", "connection reset"}, "connection"},
+		{[]string{"connection refused", "econnrefused", "econnreset", "connection reset", "connection error"}, "connection"},
 	}
 
 	for _, pattern := range patterns {
