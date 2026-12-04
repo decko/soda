@@ -107,6 +107,9 @@ func runValidate(w io.Writer, errW io.Writer, cfg *config.Config, pipelineName s
 	// Stage 9: Runner binary
 	validateRunner(w, result, cfg, exec.LookPath)
 
+	// Stage 9.5: Pi provider/credential configuration
+	validatePiConfig(w, result, cfg, os.Getenv, os.Stat)
+
 	// Stage 10: Sandbox wrapper binary
 	validateSandboxWrapper(w, result, cfg, sandbox.WrapperBinaryPath)
 
@@ -593,6 +596,64 @@ func validateRunner(w io.Writer, result *validationResult, cfg *config.Config, l
 	}
 
 	fmt.Fprintf(w, "✓ runner: %s (%s)\n", runnerName, binaryName)
+}
+
+// validatePiConfig checks the pi block: provider/model pairing, credential
+// source consistency, and reachability of the helper and agent directory. It is
+// a no-op unless runner: pi is selected.
+//
+// getenv and stat are injected for testability, following the same pattern as
+// validateRunner's lookPath parameter.
+func validatePiConfig(
+	w io.Writer,
+	result *validationResult,
+	cfg *config.Config,
+	getenv func(string) string,
+	stat func(string) (os.FileInfo, error),
+) {
+	if cfg.Runner != "pi" {
+		fmt.Fprintln(w, "✓ pi: not selected")
+		return
+	}
+
+	if err := cfg.ValidatePi(); err != nil {
+		result.addError("%v", err)
+	}
+
+	model := cfg.EffectivePiModel()
+	switch {
+	case cfg.Pi.Provider != "" && model != "":
+		fmt.Fprintf(w, "✓ pi: provider %s, model %s\n", cfg.Pi.Provider, model)
+	case model != "":
+		fmt.Fprintf(w, "✓ pi: model %s (provider chosen by pi)\n", model)
+	default:
+		result.addWarning("pi: no provider or model configured — pi will use its own default model")
+	}
+
+	switch {
+	case cfg.Pi.APIKeyHelper != "":
+		if _, err := stat(cfg.Pi.APIKeyHelper); err != nil {
+			result.addError("pi: api_key_helper %s is not accessible: %v", cfg.Pi.APIKeyHelper, err)
+		} else {
+			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
+		}
+	case cfg.Pi.APIKeyEnv != "":
+		if getenv(cfg.Pi.APIKeyEnv) == "" {
+			result.addWarning("pi: api_key_env %s is not set in this shell — export it before running soda", cfg.Pi.APIKeyEnv)
+		} else {
+			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", cfg.Pi.APIKeyEnv)
+		}
+	default:
+		fmt.Fprintln(w, "✓ pi auth: ambient (pi auth.json, provider env vars, or OAuth login)")
+	}
+
+	if cfg.Pi.AgentDir != "" {
+		if _, err := stat(cfg.Pi.AgentDir); err != nil {
+			result.addWarning("pi: agent_dir %s does not exist — run: pi auth login <provider> --agent-dir %s", cfg.Pi.AgentDir, cfg.Pi.AgentDir)
+		} else {
+			fmt.Fprintf(w, "✓ pi agent-dir: %s\n", cfg.Pi.AgentDir)
+		}
+	}
 }
 
 // validateSandboxWrapper checks that the arapuca wrapper binary is present

@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,27 +16,32 @@ import (
 
 // PiRunner implements Runner by invoking the Pi coding agent CLI.
 type PiRunner struct {
-	binary string // resolved absolute path to pi binary
-	model  string
+	binary   string // resolved absolute path to pi binary
+	settings PiSettings
 }
 
 // compile-time interface check
 var _ Runner = (*PiRunner)(nil)
 
 // NewPiRunner creates a PiRunner backed by the Pi coding agent CLI.
-func NewPiRunner(binary, model, workDir string) (*PiRunner, error) {
+//
+// settings carries the provider, model, agent directory, and credential
+// delivery described in soda.yaml. Every invocation receives its working
+// directory through RunOpts.
+func NewPiRunner(settings PiSettings) (*PiRunner, error) {
+	binary := settings.Binary
 	if binary == "" {
 		binary = "pi"
 	}
 
 	resolved, err := exec.LookPath(binary)
 	if err != nil {
-		return nil, fmt.Errorf("pi binary not found: %w", err)
+		return nil, fmt.Errorf("pi binary %q not found: %w", binary, err)
 	}
 
 	return &PiRunner{
-		binary: resolved,
-		model:  model,
+		binary:   resolved,
+		settings: settings,
 	}, nil
 }
 
@@ -61,27 +65,26 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 		}
 	}
 
-	// Write system prompt to workspace-level .pi/SYSTEM.md.
-	if opts.SystemPrompt != "" {
-		cleanup, err := writePiSystemPrompt(opts.WorkDir, opts.SystemPrompt)
+	// Pi has no --json-schema flag: write the phase prompt (plus the output
+	// schema contract) to a file and hand its path to --system-prompt.
+	var systemPromptPath string
+	if opts.SystemPrompt != "" || opts.OutputSchema != "" {
+		content := opts.SystemPrompt + PiSystemPromptSuffix(opts.OutputSchema)
+		path, err := writeSystemPromptFile(opts.WorkDir, content)
 		if err != nil {
 			return nil, fmt.Errorf("pi runner: write system prompt: %w", err)
 		}
-		defer cleanup()
+		defer os.Remove(path)
+		systemPromptPath = path
 	}
 
-	// Pi does not support MCP servers; emit a warning so the operator
-	// knows the declaration has no effect.
+	// Pi has no MCP support; emit a warning so the operator knows the
+	// declaration has no effect.
 	if len(opts.MCPServers) > 0 {
-		names := make([]string, 0, len(opts.MCPServers))
-		for name := range opts.MCPServers {
-			names = append(names, name)
-		}
-		sort.Strings(names)
-		fmt.Fprintf(os.Stderr, "pi runner: warning: MCP servers %v declared but Pi does not support MCP; ignoring\n", names)
+		fmt.Fprintf(os.Stderr, "pi runner: warning: MCP servers are declared but Pi does not support them; ignoring. Use the opencode or claude runner for MCP.\n")
 	}
 
-	args := buildPiArgs(opts, r.model)
+	args := BuildPiArgs(opts, r.settings, systemPromptPath)
 
 	// Apply per-phase timeout.
 	if opts.Timeout > 0 {
@@ -103,11 +106,7 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 
 	cmd := exec.CommandContext(budgetCtx, r.binary, args...)
 	cmd.Dir = opts.WorkDir
-
-	// Stdin: prompt via stdin, or /dev/null if empty.
-	if opts.UserPrompt != "" {
-		cmd.Stdin = strings.NewReader(opts.UserPrompt)
-	}
+	cmd.Env = piProcessEnv(r.settings)
 
 	// Process group isolation — kill the entire group on cancel.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -157,9 +156,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			// Budget enforcement: check cost from message_end events.
 			if opts.MaxBudgetUSD > 0 {
 				var event PiEvent
-				if json.Unmarshal(line, &event) == nil && event.Type == "message_end" && event.Cost != nil {
+				if json.Unmarshal(line, &event) == nil && event.Type == "message_end" && event.Message != nil && event.Message.Usage != nil && event.Message.Usage.Cost != nil {
 					costMu.Lock()
-					costAccumulator += *event.Cost
+					costAccumulator += event.Message.Usage.Cost.Total
 					exceeded := costAccumulator >= opts.MaxBudgetUSD
 					costMu.Unlock()
 					if exceeded {
@@ -174,15 +173,18 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			// Forward displayable text to onChunk.
 			if opts.OnChunk != nil {
 				var event PiEvent
-				if json.Unmarshal(line, &event) == nil && event.Type == "assistant" && event.Content != "" {
-					func() {
-						defer func() {
-							if rec := recover(); rec != nil {
-								fmt.Fprintf(os.Stderr, "pi runner: onChunk panic: %v\n", rec)
-							}
+				if json.Unmarshal(line, &event) == nil {
+					delta := piTextDelta(event)
+					if delta != "" {
+						func() {
+							defer func() {
+								if rec := recover(); rec != nil {
+									fmt.Fprintf(os.Stderr, "pi runner: onChunk panic: %v\n", rec)
+								}
+							}()
+							opts.OnChunk(delta)
 						}()
-						opts.OnChunk(event.Content)
-					}()
+					}
 				}
 			}
 		}
@@ -250,7 +252,7 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 
 		// Classify the exit error.
 		stderrBytes := stderrBuf.Bytes()
-		return nil, classifyPiExitError(waitErr, stderrBytes)
+		return nil, classifyPiExitError(r.settings, waitErr, stderrBytes)
 	}
 
 	// Check buffer overflow.
@@ -275,97 +277,95 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 	return piStreamToResult(parsed), nil
 }
 
+// piProcessEnv returns the environment for the Pi process: the parent
+// environment, plus pi.env overrides, plus the resolved credential under the
+// provider's own variable name.
+func piProcessEnv(settings PiSettings) []string {
+	overrides := make(map[string]string, len(settings.ExtraEnv)+1)
+	for key, val := range settings.ExtraEnv {
+		overrides[key] = val
+	}
+	// Credentials win over pi.env so a stale value cannot shadow the
+	// configured key.
+	if settings.APIKey != "" && settings.APIKeyEnvVar != "" {
+		overrides[settings.APIKeyEnvVar] = settings.APIKey
+	}
+	return mergeEnv(os.Environ(), overrides)
+}
+
+// mergeEnv returns base with the override keys replaced by their new values.
+// Later entries win in most libc implementations, but duplicate keys are
+// avoided entirely so the child sees exactly one value per variable.
+func mergeEnv(base []string, overrides map[string]string) []string {
+	if len(overrides) == 0 {
+		return base
+	}
+	merged := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		key := entry
+		if idx := strings.IndexByte(entry, '='); idx >= 0 {
+			key = entry[:idx]
+		}
+		if _, skip := overrides[key]; skip {
+			continue
+		}
+		merged = append(merged, entry)
+	}
+	for key, val := range overrides {
+		merged = append(merged, key+"="+val)
+	}
+	return merged
+}
+
+// piTextDelta extracts the displayable text from a Pi streaming event.
+func piTextDelta(event PiEvent) string {
+	if event.Type != "message_update" || event.AssistantMessageEvent == nil {
+		return ""
+	}
+	if event.AssistantMessageEvent.Type != "text_delta" {
+		return ""
+	}
+	return event.AssistantMessageEvent.Delta
+}
+
 // piStreamToResult converts a PiStreamResult to a RunResult.
 func piStreamToResult(parsed *PiStreamResult) *RunResult {
 	return &RunResult{
-		Output:    parsed.Output,
-		RawText:   parsed.RawText,
-		CostUSD:   parsed.CostUSD,
-		TokensIn:  parsed.TokensIn,
-		TokensOut: parsed.TokensOut,
-		Turns:     parsed.Turns,
+		Output:        parsed.Output,
+		RawText:       parsed.RawText,
+		CostUSD:       parsed.CostUSD,
+		TokensIn:      parsed.TokensIn,
+		TokensOut:     parsed.TokensOut,
+		CacheTokensIn: parsed.CacheTokens,
+		Turns:         parsed.Turns,
 	}
-}
-
-// buildPiArgs constructs the CLI argument list for a Pi invocation.
-func buildPiArgs(opts RunOpts, defaultModel string) []string {
-	args := []string{
-		"--print",
-		"--output-format", "stream-json",
-	}
-
-	// Prefer per-invocation model over runner-level default.
-	effectiveModel := defaultModel
-	if opts.Model != "" {
-		effectiveModel = opts.Model
-	}
-	if effectiveModel != "" {
-		args = append(args, "--model", effectiveModel)
-	}
-
-	// Map and add allowed tools.
-	for _, tool := range opts.AllowedTools {
-		args = append(args, "--allowed-tools", MapPiToolName(tool))
-	}
-
-	return args
-}
-
-// writePiSystemPrompt writes the system prompt to {workDir}/.pi/SYSTEM.md
-// per Pi's workspace-level system prompt convention.
-//
-// If an existing SYSTEM.md is present it is backed up and restored by the
-// returned cleanup function. If no prior file existed, cleanup removes the
-// file (and the .pi/ directory if we created it).
-func writePiSystemPrompt(workDir, content string) (cleanup func(), err error) {
-	if workDir == "" {
-		workDir = os.TempDir()
-	}
-	abs, err := filepath.Abs(workDir)
-	if err != nil {
-		return nil, fmt.Errorf("pi: resolve workdir: %w", err)
-	}
-
-	piDir := filepath.Join(abs, ".pi")
-	promptPath := filepath.Join(piDir, "SYSTEM.md")
-
-	// Track whether the .pi directory already existed so we can clean up
-	// if we created it.
-	_, statErr := os.Stat(piDir)
-	piDirExisted := statErr == nil
-
-	if err := os.MkdirAll(piDir, 0o755); err != nil {
-		return nil, fmt.Errorf("pi: create .pi directory: %w", err)
-	}
-
-	// Back up existing SYSTEM.md so we can restore it on cleanup.
-	existing, readErr := os.ReadFile(promptPath)
-	hadExisting := readErr == nil
-
-	if err := os.WriteFile(promptPath, []byte(content), 0o644); err != nil {
-		return nil, fmt.Errorf("pi: write SYSTEM.md: %w", err)
-	}
-
-	cleanup = func() {
-		if hadExisting {
-			// Restore the original file.
-			_ = os.WriteFile(promptPath, existing, 0o644)
-		} else {
-			// Remove the file we created.
-			_ = os.Remove(promptPath)
-			// Remove the directory only if we created it AND it is now empty.
-			if !piDirExisted {
-				_ = os.Remove(piDir) // fails silently if non-empty
-			}
-		}
-	}
-
-	return cleanup, nil
 }
 
 // classifyPiExitError categorizes a Pi process exit failure.
-func classifyPiExitError(waitErr error, stderr []byte) error {
-	stderrLower := strings.ToLower(string(stderr))
+//
+// Credential and configuration failures are returned as plain errors (no
+// retry): retrying cannot fix a missing API key, and the operator needs the
+// message verbatim. Everything else is transient.
+func classifyPiExitError(settings PiSettings, waitErr error, stderr []byte) error {
+	stderrText := string(stderr)
+	stderrLower := strings.ToLower(stderrText)
+
+	// Configuration / credential failures: not retryable.
+	configPatterns := []struct {
+		substrings []string
+		message    string
+	}{
+		{[]string{"no api key found", "no available models", "credentials_not_configured"}, credentialsHint(settings)},
+		{[]string{"provider_not_found"}, fmt.Sprintf("pi: provider %q is not known to Pi; check pi.provider or pi.agent_dir/models.json", settings.Provider)},
+		{[]string{"no model", "model not found", "unknown model"}, fmt.Sprintf("pi: model %q is not available for provider %q; check pi.model", settings.Model, settings.Provider)},
+	}
+	for _, pattern := range configPatterns {
+		for _, sub := range pattern.substrings {
+			if strings.Contains(stderrLower, sub) {
+				return fmt.Errorf("pi: %s", pattern.message)
+			}
+		}
+	}
 
 	patterns := []struct {
 		substrings []string
@@ -392,6 +392,15 @@ func classifyPiExitError(waitErr error, stderr []byte) error {
 		Reason: "unknown",
 		Err:    fmt.Errorf("pi exited: %w", waitErr),
 	}
+}
+
+// credentialsHint builds an actionable message for a missing Pi credential.
+func credentialsHint(settings PiSettings) string {
+	provider := settings.Provider
+	if provider == "" {
+		provider = "<provider>"
+	}
+	return fmt.Sprintf("no API key available for provider %q; set pi.api_key_helper or pi.api_key_env in soda.yaml, export the provider's API key, or run: pi auth login %s", provider, provider)
 }
 
 // revertWorktree runs `git checkout -- .` in workDir to discard uncommitted

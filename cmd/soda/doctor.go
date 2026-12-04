@@ -164,6 +164,7 @@ func runDoctorFull(w io.Writer, stdin io.Reader, env *doctorEnv, install bool) e
 		checkCommitSigning,
 		checkNode,
 		checkPi,
+		checkPiAuth,
 		checkOpencode,
 		checkMCPServers,
 	}
@@ -937,9 +938,187 @@ func checkAgentCLI(env *doctorEnv, agentName string) checkResult {
 	}
 }
 
-// checkPi verifies that the Pi coding agent CLI is available in PATH.
+// checkPi verifies that the Pi coding agent CLI is available in PATH and, when
+// the pi runner is selected, that Pi can resolve credentials for the configured
+// provider.
 func checkPi(env *doctorEnv) checkResult {
-	return checkAgentCLI(env, "pi")
+	binary := "pi"
+	if env.ParsedConfig != nil && env.ParsedConfig.Pi.Binary != "" {
+		binary = env.ParsedConfig.Pi.Binary
+	}
+
+	path, err := env.LookPath(binary)
+	if err != nil {
+		info := runner.AgentByName("pi")
+		hint := runner.InstallHint(info)
+		if hint == "" {
+			hint = "install Pi: https://pi.dev"
+		}
+		return checkResult{
+			name:     "pi",
+			passed:   false,
+			required: false,
+			detail:   fmt.Sprintf("%s not found in PATH (optional)", binary),
+			fix:      hint,
+		}
+	}
+
+	detail := path
+	if out, versionErr := env.RunCmd(binary, "--version"); versionErr == nil {
+		if version := extractSemver(out); version != "" {
+			detail = fmt.Sprintf("%s (%s)", path, version)
+		}
+	}
+
+	return checkResult{
+		name:     "pi",
+		passed:   true,
+		required: false,
+		detail:   detail,
+	}
+}
+
+// checkPiAuth verifies that Pi can obtain credentials for the provider/model
+// configured in soda.yaml. It is only meaningful when runner: pi is selected;
+// otherwise the check is skipped.
+//
+// Three sources are possible, matching the runner's own precedence:
+//   - pi.api_key_helper: verify the helper executable exists and is executable
+//   - pi.api_key_env:    verify the variable is set in soda's environment
+//   - neither:           ask Pi itself via `pi auth check --json`
+func checkPiAuth(env *doctorEnv) checkResult {
+	name := "pi-auth"
+	cfg := env.ParsedConfig
+	if cfg == nil || cfg.Runner != "pi" {
+		return checkResult{name: name, skipped: true, detail: "not using the pi runner"}
+	}
+
+	binary := "pi"
+	if cfg.Pi.Binary != "" {
+		binary = cfg.Pi.Binary
+	}
+
+	if cfg.Pi.APIKeyHelper != "" {
+		statFn := env.Stat
+		if statFn == nil {
+			statFn = os.Stat
+		}
+		info, err := statFn(cfg.Pi.APIKeyHelper)
+		if err != nil {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("api_key_helper %s is not accessible", cfg.Pi.APIKeyHelper),
+				fix:      "point pi.api_key_helper at an executable that prints the API key",
+			}
+		}
+		if info.Mode()&0o111 == 0 {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("api_key_helper %s is not executable", cfg.Pi.APIKeyHelper),
+				fix:      fmt.Sprintf("chmod +x %s", cfg.Pi.APIKeyHelper),
+			}
+		}
+		return checkResult{
+			name:     name,
+			passed:   true,
+			required: true,
+			detail:   fmt.Sprintf("api_key_helper configured: %s", cfg.Pi.APIKeyHelper),
+		}
+	}
+
+	if cfg.Pi.APIKeyEnv != "" {
+		if env.getenv(cfg.Pi.APIKeyEnv) == "" {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("pi.api_key_env %s is not set", cfg.Pi.APIKeyEnv),
+				fix:      fmt.Sprintf("export %s=... before running soda", cfg.Pi.APIKeyEnv),
+			}
+		}
+		return checkResult{
+			name:     name,
+			passed:   true,
+			required: true,
+			detail:   fmt.Sprintf("api_key_env %s is set", cfg.Pi.APIKeyEnv),
+		}
+	}
+
+	// Delegate to Pi: it knows about auth.json, OAuth subscriptions, and
+	// provider environment variables.
+	args := []string{"auth", "check", "--json", "--no-refresh"}
+	if cfg.Pi.Provider != "" {
+		args = append(args, "--provider", cfg.Pi.Provider)
+	}
+	if model := cfg.EffectivePiModel(); model != "" && cfg.Pi.Provider == "" {
+		args = append(args, "--model", model)
+	}
+	if cfg.Pi.AgentDir != "" {
+		args = append(args, "--agent-dir", cfg.Pi.AgentDir)
+	}
+
+	out, err := env.RunCmd(binary, args...)
+	var status struct {
+		Status   string `json:"status"`
+		Provider string `json:"provider"`
+		AuthType string `json:"authType"`
+		Reason   string `json:"reason"`
+	}
+	if jsonErr := json.Unmarshal([]byte(out), &status); jsonErr != nil {
+		if err != nil {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("could not run 'pi auth check': %v", err),
+				fix:      "run: pi auth login <provider>",
+			}
+		}
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   "unexpected output from 'pi auth check'",
+			fix:      "run: pi auth login <provider>",
+		}
+	}
+
+	provider := status.Provider
+	if provider == "" {
+		provider = cfg.Pi.Provider
+	}
+	switch status.Status {
+	case "ready":
+		detail := fmt.Sprintf("provider %s ready", provider)
+		if status.AuthType != "" {
+			detail = fmt.Sprintf("provider %s ready (%s)", provider, status.AuthType)
+		}
+		return checkResult{name: name, passed: true, required: true, detail: detail}
+	case "invalid":
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   fmt.Sprintf("credentials for provider %s are invalid (%s)", provider, status.Reason),
+			fix:      fmt.Sprintf("run: pi auth login %s", provider),
+		}
+	default:
+		reason := status.Reason
+		if reason == "" {
+			reason = "credentials not configured"
+		}
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   fmt.Sprintf("provider %s is not ready (%s)", provider, reason),
+			fix:      fmt.Sprintf("set pi.api_key_helper, pi.api_key_env, or run: pi auth login %s", provider),
+		}
+	}
 }
 
 // checkOpencode verifies that the Opencode coding agent CLI is available in PATH.

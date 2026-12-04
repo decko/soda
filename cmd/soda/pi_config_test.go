@@ -1,0 +1,345 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/decko/soda/internal/config"
+)
+
+// piEnv returns a doctorEnv with the parsed config pre-populated, following the
+// allPassEnv fixture used by the other doctor tests.
+func piEnv(cfg *config.Config) *doctorEnv {
+	env := allPassEnv()
+	env.ParsedConfig = cfg
+	// Helper checks need real filesystem semantics; the allPassEnv fixture
+	// reports every path as an executable directory.
+	env.Stat = os.Stat
+	return env
+}
+
+func TestCheckPiAuth_SkippedWithoutPiRunner(t *testing.T) {
+	tests := map[string]*config.Config{
+		"nil_config":      nil,
+		"claude_runner":   {Runner: "claude"},
+		"opencode_runner": {Runner: "opencode"},
+	}
+	for name, cfg := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := checkPiAuth(piEnv(cfg))
+			if !r.skipped {
+				t.Fatalf("expected skipped check, got %+v", r)
+			}
+		})
+	}
+}
+
+func TestCheckPiAuth_Helper(t *testing.T) {
+	t.Run("executable_helper_passes", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get-key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyHelper: helper}}
+		r := checkPiAuth(piEnv(cfg))
+		if !r.passed || !r.required {
+			t.Fatalf("expected required pass, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "api_key_helper") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("missing_helper_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: filepath.Join(t.TempDir(), "nope")},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure, got %+v", r)
+		}
+		if r.fix == "" {
+			t.Error("expected a fix suggestion")
+		}
+	})
+
+	t.Run("non_executable_helper_fails", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "not-executable")
+		if err := os.WriteFile(helper, []byte("data"), 0o644); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyHelper: helper}}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed {
+			t.Fatalf("expected failure for non-executable helper, got %+v", r)
+		}
+		if !strings.Contains(r.fix, "chmod") {
+			t.Errorf("fix = %q, want chmod hint", r.fix)
+		}
+	})
+}
+
+func TestCheckPiAuth_Env(t *testing.T) {
+	t.Run("set_variable_passes", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "PI_TEST_KEY"},
+		}
+		env := piEnv(cfg)
+		env.Getenv = func(key string) string {
+			if key == "PI_TEST_KEY" {
+				return "sk-test"
+			}
+			return ""
+		}
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected required pass, got %+v", r)
+		}
+	})
+
+	t.Run("unset_variable_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "PI_TEST_KEY"},
+		}
+		env := piEnv(cfg)
+		env.Getenv = func(string) string { return "" }
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "PI_TEST_KEY") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+}
+
+func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
+	newEnv := func(t *testing.T, output string, err error) (*doctorEnv, *[]string) {
+		t.Helper()
+		cfg := &config.Config{
+			Runner: "pi",
+			Pi:     config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", AgentDir: "/tmp/pi-agent"},
+		}
+		env := piEnv(cfg)
+		var captured []string
+		env.RunCmd = func(name string, args ...string) (string, error) {
+			if name == "pi" && len(args) > 0 && args[0] == "auth" {
+				captured = append([]string{}, args...)
+				return output, err
+			}
+			return "", nil
+		}
+		return env, &captured
+	}
+
+	t.Run("ready_provider", func(t *testing.T) {
+		env, captured := newEnv(t, `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected required pass, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "anthropic") || !strings.Contains(r.detail, "api_key") {
+			t.Errorf("detail = %q", r.detail)
+		}
+		args := strings.Join(*captured, " ")
+		if !strings.Contains(args, "check") || !strings.Contains(args, "--json") || !strings.Contains(args, "--no-refresh") {
+			t.Errorf("auth check args = %q", args)
+		}
+		if !strings.Contains(args, "--provider anthropic") {
+			t.Errorf("args should pass the provider: %q", args)
+		}
+		if !strings.Contains(args, "--agent-dir /tmp/pi-agent") {
+			t.Errorf("args should pass the agent dir: %q", args)
+		}
+	})
+
+	t.Run("not_ready_provider", func(t *testing.T) {
+		env, _ := newEnv(t, `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`, errors.New("exit status 1"))
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "credentials_not_configured") {
+			t.Errorf("detail = %q", r.detail)
+		}
+		if !strings.Contains(r.fix, "pi.api_key_helper") {
+			t.Errorf("fix = %q", r.fix)
+		}
+	})
+
+	t.Run("invalid_credentials", func(t *testing.T) {
+		env, _ := newEnv(t, `{"status":"invalid","provider":"anthropic","reason":"expired"}`, errors.New("exit status 2"))
+		r := checkPiAuth(env)
+		if r.passed {
+			t.Fatalf("expected failure, got %+v", r)
+		}
+		if !strings.Contains(r.fix, "pi auth login") {
+			t.Errorf("fix = %q", r.fix)
+		}
+	})
+
+	t.Run("unparseable_output", func(t *testing.T) {
+		env, _ := newEnv(t, "not json", errors.New("boom"))
+		r := checkPiAuth(env)
+		if r.passed {
+			t.Fatalf("expected failure, got %+v", r)
+		}
+	})
+}
+
+func TestCheckPi_UsesConfiguredBinary(t *testing.T) {
+	cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{Binary: "/opt/pi/bin/pi"}}
+	env := piEnv(cfg)
+	var lookedUp string
+	env.LookPath = func(file string) (string, error) {
+		lookedUp = file
+		return "/opt/pi/bin/pi", nil
+	}
+	env.RunCmd = func(name string, args ...string) (string, error) {
+		if name == "/opt/pi/bin/pi" && len(args) > 0 && args[0] == "--version" {
+			return "1.8.0", nil
+		}
+		return "", nil
+	}
+
+	r := checkPi(env)
+	if !r.passed {
+		t.Fatalf("expected pass, got %+v", r)
+	}
+	if lookedUp != "/opt/pi/bin/pi" {
+		t.Errorf("LookPath(%q), want the configured binary", lookedUp)
+	}
+	if !strings.Contains(r.detail, "1.8.0") {
+		t.Errorf("detail = %q, want version", r.detail)
+	}
+}
+
+func TestValidatePiConfig(t *testing.T) {
+	statOK := func(string) (os.FileInfo, error) { return os.Stat(os.Args[0]) }
+	getenvSet := func(string) string { return "sk-test" }
+	getenvUnset := func(string) string { return "" }
+
+	t.Run("not_selected", func(t *testing.T) {
+		cfg := &config.Config{Runner: "claude"}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if result.hasErrors() || len(result.warnings) != 0 {
+			t.Fatalf("unexpected findings: %+v", result)
+		}
+		if !strings.Contains(buf.String(), "pi: not selected") {
+			t.Errorf("output = %q", buf.String())
+		}
+	})
+
+	t.Run("provider_and_model_reported", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Pi: config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6"}}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		if !strings.Contains(buf.String(), "provider anthropic, model claude-sonnet-4-6") {
+			t.Errorf("output = %q", buf.String())
+		}
+	})
+
+	t.Run("mutual_exclusion_is_an_error", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: "/bin/key", APIKeyEnv: "KEY"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvSet, statOK)
+		if !result.hasErrors() {
+			t.Fatal("expected an error")
+		}
+		if !strings.Contains(result.errors[0], "mutually exclusive") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("missing_helper_file_is_an_error", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: "/nonexistent/key"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
+			return nil, errors.New("no such file")
+		})
+		if !result.hasErrors() {
+			t.Fatal("expected an error")
+		}
+		if !strings.Contains(result.errors[0], "api_key_helper") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("unset_env_is_a_warning", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "PI_KEY"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		if len(result.warnings) != 1 || !strings.Contains(result.warnings[0], "PI_KEY") {
+			t.Errorf("warnings = %v", result.warnings)
+		}
+	})
+
+	t.Run("ambient_credentials_reported", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Model: "m"}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if !strings.Contains(buf.String(), "ambient") {
+			t.Errorf("output = %q", buf.String())
+		}
+	})
+
+	t.Run("missing_agent_dir_is_a_warning", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: "/nonexistent/agent"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
+			return nil, errors.New("no such dir")
+		})
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		found := false
+		for _, warning := range result.warnings {
+			if strings.Contains(warning, "agent_dir") {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("warnings = %v", result.warnings)
+		}
+	})
+}
