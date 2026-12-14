@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pi credential override visibility** — `soda validate` and `soda doctor` flag
+  when a key configured in `soda.yaml` takes precedence over a credential saved
+  by `pi auth login` for the same provider, naming the `auth.json` path and
+  how to remove the saved login.
 - **Pi tool mapping** — canonical tools map to Pi's built-in names
   (`Read`→`read`, `Glob`→`find`, `Bash(git:*)`→`bash`); tools with no Pi
   equivalent are dropped with a warning instead of producing invalid flags.

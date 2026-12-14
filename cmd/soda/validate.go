@@ -630,6 +630,7 @@ func validatePiConfig(
 		result.addWarning("pi: no provider or model configured — pi will use its own default model")
 	}
 
+	configuredKey := false
 	switch {
 	case cfg.Pi.APIKeyHelper != "":
 		info, err := stat(cfg.Pi.APIKeyHelper)
@@ -639,15 +640,26 @@ func validatePiConfig(
 			result.addError("pi: api_key_helper %s is not executable (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
+			configuredKey = true
 		}
 	case cfg.Pi.APIKeyEnv != "":
 		if getenv(cfg.Pi.APIKeyEnv) == "" {
 			result.addWarning("pi: api_key_env %s is not set in this shell — export it before running soda", cfg.Pi.APIKeyEnv)
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", cfg.Pi.APIKeyEnv)
+			configuredKey = true
 		}
 	default:
 		fmt.Fprintln(w, "✓ pi auth: ambient (pi auth.json, provider env vars, or OAuth login)")
+	}
+
+	// A key configured in soda.yaml is passed with --api-key, which outranks a
+	// credential saved by `pi auth login`. Say so when both exist so the
+	// override is never silent.
+	if configuredKey && cfg.Pi.Provider != "" {
+		if credType, authPath := runner.PiStoredCredential(cfg.Pi.AgentDir, cfg.Pi.Provider); credType != "" {
+			result.addWarning("pi: a saved %s credential for provider %s exists in %s — the key configured in soda.yaml overrides it (remove it with: pi auth logout %s)", credType, cfg.Pi.Provider, authPath, cfg.Pi.Provider)
+		}
 	}
 
 	if cfg.Pi.AgentDir != "" {

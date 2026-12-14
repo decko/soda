@@ -164,6 +164,11 @@ stale login silently win. With `--api-key` the key you configure is the key Pi
 uses. The trade-off is that the key appears in the process's argument list on
 this host for the duration of a phase.
 
+When a credential for the same provider is also saved in `agent_dir/auth.json`
+(from `pi auth login`), `soda validate` and `soda doctor` call out that the
+configured key overrides it, so the precedence is never silent. Remove the
+saved login with `pi auth logout <provider>` if you want Pi to use it instead.
+
 When no key is configured, the sandbox still forwards the ambient credential
 variables Pi reads for every provider it knows about, so `provider: openai`
 works with `OPENAI_API_KEY` exported.

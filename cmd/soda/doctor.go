@@ -1026,7 +1026,7 @@ func checkPiAuth(env *doctorEnv) checkResult {
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_helper configured: %s", cfg.Pi.APIKeyHelper),
+			detail:   fmt.Sprintf("api_key_helper configured: %s%s", cfg.Pi.APIKeyHelper, piAuthOverrideNote(env, cfg)),
 		}
 	}
 
@@ -1044,7 +1044,7 @@ func checkPiAuth(env *doctorEnv) checkResult {
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_env %s is set", cfg.Pi.APIKeyEnv),
+			detail:   fmt.Sprintf("api_key_env %s is set%s", cfg.Pi.APIKeyEnv, piAuthOverrideNote(env, cfg)),
 		}
 	}
 
@@ -1129,6 +1129,26 @@ func checkPiAuth(env *doctorEnv) checkResult {
 			fix:      fmt.Sprintf("set pi.api_key_helper, pi.api_key_env, or run: pi auth login %s", provider),
 		}
 	}
+}
+
+// piAuthOverrideNote returns a suffix for a passing pi-auth detail when a key
+// configured in soda.yaml will override a credential Pi has saved for the same
+// provider. It returns "" when there is nothing being overridden.
+func piAuthOverrideNote(env *doctorEnv, cfg *config.Config) string {
+	if cfg.Pi.Provider == "" {
+		return ""
+	}
+	agentDir := cfg.Pi.AgentDir
+	if agentDir == "" && env.UserHomeDir != nil {
+		if home, err := env.UserHomeDir(); err == nil && home != "" {
+			agentDir = filepath.Join(home, ".pi", "agent")
+		}
+	}
+	credType, authPath := runner.PiStoredCredential(agentDir, cfg.Pi.Provider)
+	if credType == "" {
+		return ""
+	}
+	return fmt.Sprintf("; overrides saved %s credential in %s", credType, authPath)
 }
 
 // jsonObjectFromOutput extracts the first JSON object from command output that

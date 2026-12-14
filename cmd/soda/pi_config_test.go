@@ -389,3 +389,194 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 	})
 }
+
+// writePiAuthStore creates an agent directory containing an auth.json entry
+// for provider and returns the directory path.
+func writePiAuthStore(t *testing.T, provider, credType string) string {
+	t.Helper()
+	dir := t.TempDir()
+	content := `{"` + provider + `":{"type":"` + credType + `"}}`
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(content), 0o600); err != nil {
+		t.Fatalf("write auth.json: %v", err)
+	}
+	return dir
+}
+
+func TestCheckPiAuth_NotesStoredCredentialOverride(t *testing.T) {
+	t.Run("helper_overrides_stored_login", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get-key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		agentDir := writePiAuthStore(t, "anthropic", "oauth")
+		cfg := &config.Config{
+			Runner: "pi",
+			Pi: config.PiConfig{
+				Provider:     "anthropic",
+				Model:        "claude-sonnet-4-6",
+				AgentDir:     agentDir,
+				APIKeyHelper: helper,
+			},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if !r.passed {
+			t.Fatalf("expected pass, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "overrides saved oauth credential") {
+			t.Errorf("detail = %q, want override note", r.detail)
+		}
+	})
+
+	t.Run("env_overrides_stored_login", func(t *testing.T) {
+		agentDir := writePiAuthStore(t, "openai", "api_key")
+		cfg := &config.Config{
+			Runner: "pi",
+			Pi: config.PiConfig{
+				Provider:  "openai",
+				Model:     "gpt-5",
+				AgentDir:  agentDir,
+				APIKeyEnv: "PI_TEST_KEY",
+			},
+		}
+		env := piEnv(cfg)
+		env.Getenv = func(key string) string {
+			if key == "PI_TEST_KEY" {
+				return "sk-test"
+			}
+			return ""
+		}
+		r := checkPiAuth(env)
+		if !r.passed {
+			t.Fatalf("expected pass, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "overrides saved api_key credential") {
+			t.Errorf("detail = %q, want override note", r.detail)
+		}
+	})
+
+	t.Run("no_note_when_nothing_stored", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get-key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Pi: config.PiConfig{
+				Provider:     "anthropic",
+				Model:        "claude-sonnet-4-6",
+				AgentDir:     t.TempDir(),
+				APIKeyHelper: helper,
+			},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if !r.passed {
+			t.Fatalf("expected pass, got %+v", r)
+		}
+		if strings.Contains(r.detail, "overrides") {
+			t.Errorf("detail = %q, unexpected override note", r.detail)
+		}
+	})
+}
+
+func TestValidatePiConfig_StoredCredentialOverride(t *testing.T) {
+	getenvUnset := func(string) string { return "" }
+	getenvSet := func(key string) string {
+		if key == "PI_KEY" {
+			return "sk-test"
+		}
+		return ""
+	}
+	newHelper := func(t *testing.T) string {
+		t.Helper()
+		helper := filepath.Join(t.TempDir(), "get-key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		return helper
+	}
+	hasOverrideWarning := func(result *validationResult) bool {
+		for _, warning := range result.warnings {
+			if strings.Contains(warning, "overrides it") {
+				return true
+			}
+		}
+		return false
+	}
+
+	t.Run("helper_override_warns", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "claude-sonnet-4-6",
+			Pi: config.PiConfig{
+				Provider:     "anthropic",
+				AgentDir:     writePiAuthStore(t, "anthropic", "oauth"),
+				APIKeyHelper: newHelper(t),
+			},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		if !hasOverrideWarning(result) {
+			t.Errorf("warnings = %v, want override note", result.warnings)
+		}
+	})
+
+	t.Run("env_override_warns", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "gpt-5",
+			Pi: config.PiConfig{
+				Provider:  "openai",
+				AgentDir:  writePiAuthStore(t, "openai", "api_key"),
+				APIKeyEnv: "PI_KEY",
+			},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvSet, os.Stat)
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		if !hasOverrideWarning(result) {
+			t.Errorf("warnings = %v, want override note", result.warnings)
+		}
+	})
+
+	t.Run("ambient_stored_credential_is_not_an_override", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "claude-sonnet-4-6",
+			Pi: config.PiConfig{
+				Provider: "anthropic",
+				AgentDir: writePiAuthStore(t, "anthropic", "oauth"),
+			},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
+		if hasOverrideWarning(result) {
+			t.Errorf("warnings = %v, ambient stored credential must not warn", result.warnings)
+		}
+	})
+
+	t.Run("unset_env_does_not_claim_override", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "claude-sonnet-4-6",
+			Pi: config.PiConfig{
+				Provider:  "anthropic",
+				AgentDir:  writePiAuthStore(t, "anthropic", "oauth"),
+				APIKeyEnv: "PI_KEY",
+			},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
+		if hasOverrideWarning(result) {
+			t.Errorf("warnings = %v, unset env means no override is in effect", result.warnings)
+		}
+	})
+}
