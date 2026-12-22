@@ -4,7 +4,7 @@
 
 **Session-Orchestrated Development Agent** — a Go CLI/TUI that orchestrates AI coding sessions through a pipeline to implement tickets end-to-end.
 
-Each pipeline phase runs in a fresh, sandboxed Claude Code session with structured output. State lives on disk. Context resets between phases.
+Each pipeline phase runs in a fresh, sandboxed coding-agent session — Claude Code, OpenCode, or Pi, selected by `runner:` in `soda.yaml` — with structured output. State lives on disk. Context resets between phases.
 
 ## Architecture
 
@@ -13,7 +13,7 @@ soda (Go CLI/TUI)
   │
   │  For each phase, SODA:
   │  1. Renders prompt template + handoff artifacts
-  │  2. Spawns Claude Code session (sandboxed via go-arapuca)
+  │  2. Spawns the selected coding-agent session (sandboxed via go-arapuca)
   │  3. Streams output to TUI
   │  4. Parses structured JSON response
   │  5. Writes artifact to .soda/<ticket>/
@@ -23,7 +23,7 @@ soda (Go CLI/TUI)
        ├── Network namespace (Unix sockets only)
        ├── cgroup resource limits (memory, CPU, PIDs)
        ├── seccomp syscall filter
-       └── claude --print --bare --output-format stream-json --json-schema ...
+       └── runner backend: claude | opencode | pi
 ```
 
 ## Pipeline phases
@@ -230,11 +230,21 @@ soda/
 │   ├── runner/
 │   │   ├── runner.go              # Agent-agnostic runner interface
 │   │   ├── claude.go              # Claude Code runner implementation
+│   │   ├── opencode.go            # Opencode runner implementation
+│   │   ├── opencode_parser.go     # Opencode JSON event parser
+│   │   ├── pi.go                  # Pi runner implementation
+│   │   ├── pi_parser.go           # Pi JSONL parser + error classification
+│   │   ├── pi_settings.go         # Shared Pi provider/model/credential resolution + args
+│   │   ├── pi_credentials.go      # Stored Pi credential lookup (validate/doctor)
 │   │   ├── errors.go              # TransientError, ParseError, SemanticError
 │   │   └── mock.go                # Mock runner for testing
 │   ├── sandbox/
 │   │   ├── runner.go              # go-arapuca sandbox execution
 │   │   ├── runner_nocgo.go        # Stub when CGO disabled
+│   │   ├── adapter.go             # AgentAdapter interface
+│   │   ├── claude.go              # Claude Code sandbox adapter
+│   │   ├── opencode.go            # Opencode sandbox adapter
+│   │   ├── pi.go                  # Pi sandbox adapter
 │   │   ├── config.go              # Sandbox configuration
 │   │   ├── resolve.go             # Binary resolution
 │   │   ├── helpers.go             # Sandbox helpers
@@ -283,13 +293,13 @@ soda/
 - **Config**: YAML (`gopkg.in/yaml.v3`)
 - **Templates**: Go `text/template` with `go:embed`
 - **Sandbox**: go-arapuca (library-based, Landlock + seccomp + cgroups)
-- **Agent**: Claude Code CLI (`claude --print --bare`)
-- **Runner abstraction**: `internal/runner/` decouples engine from Claude CLI specifics
+- **Agent backends**: Claude Code (`claude --print --bare`), OpenCode, and Pi (`earendil-works/pi`), selected with `runner: claude | opencode | pi`
+- **Runner abstraction**: `internal/runner/` decouples the engine from backend CLI specifics; see `docs/configuration.md` for backend flags, the `pi:` config block (`provider`, `model`, `agent_dir`, `api_key_env`, `api_key_helper`, `env`), and credential precedence
 - **Packaging**: RPM specs for Fedora (COPR: `decko/soda`); `soda` (with sandbox) and `soda-minimal` (without)
 
-## Claude Code CLI flags (critical)
+## Claude Code CLI flags (critical, `runner: claude`)
 
-Every phase invokes Claude Code with these flags:
+When `runner: claude`, every phase invokes Claude Code with these flags (OpenCode and Pi use their own argument builders in `internal/runner/`; see `docs/configuration.md`):
 
 ```
 claude --print --bare --verbose --output-format stream-json --json-schema <schema> \
