@@ -241,6 +241,9 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 		// SODA owns the context window: no AGENTS.md discovery, no skills.
 		"--no-context-files",
 		"--no-skills",
+		// Keep machine-installed Pi extensions out of phase runs: an extension
+		// can register tools, options, or prompt hooks SODA did not plan for.
+		"--no-extensions",
 		// SODA does not configure MCP servers for Pi; keep the user's own
 		// server tools out of phase runs.
 		"--no-mcp",

@@ -12,6 +12,9 @@ import (
 	"testing"
 )
 
+// TestParsePiStreamFromFixture exercises the parser against
+// testdata/pi-stream.jsonl, a hand-authored minimal stream rather than a real
+// Pi capture; see testdata/README.md.
 func TestParsePiStreamFromFixture(t *testing.T) {
 	data, err := os.ReadFile("testdata/pi-stream.jsonl")
 	if err != nil {
@@ -539,7 +542,7 @@ func TestBuildPiArgs(t *testing.T) {
 	t.Run("uses_json_mode_and_disables_soda_conflicting_discovery", func(t *testing.T) {
 		args := BuildPiArgs(RunOpts{}, baseSettings, "")
 		assertContainsArg(t, args, "--mode", "json")
-		for _, required := range []string{"--no-session", "--no-context-files", "--no-skills", "--no-mcp"} {
+		for _, required := range []string{"--no-session", "--no-context-files", "--no-skills", "--no-extensions", "--no-mcp"} {
 			if !containsArg(args, required) {
 				t.Errorf("args %v missing %s", args, required)
 			}

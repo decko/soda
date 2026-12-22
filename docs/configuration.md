@@ -200,11 +200,10 @@ pi:
 ```
 
 SODA runs Pi with `--mode json --no-session --no-context-files --no-skills
---no-mcp`: phase prompts and tool scoping come from `phases.yaml`, not from the
-project's `AGENTS.md`, installed Pi skills, or MCP servers. Installed Pi
-extensions still load, so keep machine-local extensions in mind when a phase
-behaves unexpectedly. Pi has no `--json-schema`; the phase schema is appended to
-the system prompt and the final assistant JSON object is validated against it.
+--no-extensions --no-mcp`: phase prompts and tool scoping come from `phases.yaml`,
+not from the project's `AGENTS.md`, installed Pi skills, extensions, or MCP
+servers. Pi has no `--json-schema`; the phase schema is appended to the system
+prompt and the final assistant JSON object is validated against it.
 
 Use `runner: opencode` or `runner: claude` if a phase needs MCP servers — SODA
 does not configure MCP servers for Pi. (Pi itself supports MCP via `pi mcp`;

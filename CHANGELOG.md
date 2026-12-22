@@ -27,10 +27,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Pi runner invocation** — phases now run as `pi --mode json --no-session
-  --no-context-files --no-skills --no-mcp`, with the system prompt passed via
-  `--system-prompt <file>` and tools via `--tools`. The phase output schema is
-  appended to the system prompt (Pi has no `--json-schema`) and the final
-  assistant JSON is validated against it.
+  --no-context-files --no-skills --no-extensions --no-mcp`, with the system
+  prompt passed via `--system-prompt <file>` and tools via `--tools`. The phase
+  output schema is appended to the system prompt (Pi has no `--json-schema`) and
+  the final assistant JSON is validated against it.
 - **Pi JSONL parser** — rewritten for Pi's documented event stream
   (`message_start`/`message_update`/`message_end`/`turn_end`/`agent_settled`),
   with cost and cache-token totals from `message.usage.cost.total`.
