@@ -7,9 +7,10 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
-var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+var shellSafeNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 // EffectiveName returns an api_key_env value with surrounding whitespace
 // removed. An empty raw value means no env credential source; a non-empty
@@ -26,8 +27,11 @@ func EffectiveHelper(raw string) string {
 }
 
 // ValidateName validates a configured pi.api_key_env value. An omitted
-// (empty) value is valid and means ambient Pi auth; a present but blank or
-// syntactically invalid name is an error.
+// (empty) value is valid and means ambient Pi auth; a present but blank name,
+// or a name containing whitespace, control characters, or "=", is an error.
+// Other names accepted by the process environment (for example names with
+// dashes or dots) remain valid; use IsShellSafeName before emitting an export
+// hint.
 func ValidateName(raw string) error {
 	if raw == "" {
 		return nil
@@ -36,10 +40,18 @@ func ValidateName(raw string) error {
 	if name == "" {
 		return fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
 	}
-	if !envVarNamePattern.MatchString(name) {
-		return fmt.Errorf("pi: api_key_env %q is not a valid environment variable name", name)
+	for _, r := range name {
+		if r == '=' || unicode.IsSpace(r) || unicode.IsControl(r) {
+			return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use a name without whitespace, control characters, or '='")
+		}
 	}
 	return nil
+}
+
+// IsShellSafeName reports whether name can be safely interpolated as an export
+// variable name in a POSIX shell hint.
+func IsShellSafeName(name string) bool {
+	return shellSafeNamePattern.MatchString(name)
 }
 
 // ValidateHelper validates a configured pi.api_key_helper value. An omitted

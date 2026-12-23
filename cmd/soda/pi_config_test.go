@@ -145,7 +145,7 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		if r.passed || !r.required {
 			t.Fatalf("expected required failure for whitespace-only value, got %+v", r)
 		}
-		if !strings.Contains(r.detail, "not set or empty") {
+		if !strings.Contains(r.detail, "not set, empty, or whitespace-only") {
 			t.Errorf("detail = %q", r.detail)
 		}
 	})
@@ -220,6 +220,85 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		}
 		if strings.Contains(r.fix, "export") {
 			t.Errorf("fix = %q, must not suggest exporting an invalid name", r.fix)
+		}
+	})
+
+	t.Run("non_shell_safe_name_gets_plain_fix", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyEnv: "a-b"}}
+		env := piEnv(cfg)
+		env.Getenv = func(string) string { return "" }
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected failure for unset variable, got %+v", r)
+		}
+		if strings.Contains(r.fix, "export") {
+			t.Errorf("fix = %q, must not emit an export hint for a non-shell-safe name", r.fix)
+		}
+		if !strings.Contains(r.detail, "not set, empty, or whitespace-only") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("mutual_exclusion_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: "/bin/key", APIKeyEnv: "PI_TEST_KEY"},
+		}
+		env := piEnv(cfg)
+		env.Getenv = func(string) string { return "sk-test" }
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected failure for helper+env, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "mutually exclusive") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("padded_helper_uses_trimmed_path", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: "  " + helper + "  "},
+		}
+		env := piEnv(cfg)
+		var statted string
+		env.Stat = func(path string) (os.FileInfo, error) {
+			statted = path
+			return os.Stat(path)
+		}
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected pass for padded helper, got %+v", r)
+		}
+		if statted != helper {
+			t.Errorf("Stat(%q), want trimmed %q", statted, helper)
+		}
+	})
+
+	t.Run("helper_with_spaces_quotes_fix_hint", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get key")
+		if err := os.WriteFile(helper, []byte("data"), 0o644); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: helper},
+		}
+		env := piEnv(cfg)
+		r := checkPiAuth(env)
+		if r.passed {
+			t.Fatalf("expected failure for non-executable helper, got %+v", r)
+		}
+		want := "chmod +x '" + helper + "'"
+		if !strings.Contains(r.fix, want) {
+			t.Errorf("fix = %q, want quoted path %q", r.fix, want)
 		}
 	})
 }
@@ -470,7 +549,7 @@ func TestValidatePiConfig(t *testing.T) {
 		if len(result.warnings) != 0 {
 			t.Errorf("warnings = %v, want no warning", result.warnings)
 		}
-		if !strings.Contains(result.errors[0], "PI_KEY") || !strings.Contains(result.errors[0], "not set or empty") {
+		if !strings.Contains(result.errors[0], "PI_KEY") || !strings.Contains(result.errors[0], "not set, empty, or whitespace-only") {
 			t.Errorf("errors = %v", result.errors)
 		}
 	})
@@ -552,6 +631,41 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 		if !strings.Contains(result.errors[0], "not a valid environment variable name") {
 			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("padded_helper_uses_trimmed_path", func(t *testing.T) {
+		helper := filepath.Join(t.TempDir(), "get key")
+		if err := os.WriteFile(helper, []byte("#!/bin/sh\necho sk-test\n"), 0o755); err != nil {
+			t.Fatalf("write helper: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: "  " + helper + "  "},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		var statted string
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(path string) (os.FileInfo, error) {
+			statted = path
+			return os.Stat(path)
+		})
+		if result.hasErrors() {
+			t.Fatalf("unexpected errors: %v", result.errors)
+		}
+		if statted != helper {
+			t.Errorf("stat(%q), want trimmed %q", statted, helper)
+		}
+	})
+
+	t.Run("non_pi_runner_ignores_pi_block", func(t *testing.T) {
+		cfg := &config.Config{Runner: "claude", Pi: config.PiConfig{APIKeyEnv: "MY KEY"}}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if result.hasErrors() || len(result.warnings) != 0 {
+			t.Fatalf("unexpected findings: %+v", result)
 		}
 	})
 

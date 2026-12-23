@@ -26,12 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Pi `api_key_env` validation** — `soda validate` now reports an unset,
-  empty, or whitespace-only `pi.api_key_env` variable as an error instead of a
-  warning, matching run start; a non-empty but whitespace-only variable name is
-  also rejected instead of silently falling back to ambient Pi auth. Secretless
-  CI invocations must export the variable or remove `pi.api_key_env` for
-  config-only checks.
+- **Breaking — Pi `api_key_env` validation** — `soda validate` now reports an
+  unset, empty, or whitespace-only `pi.api_key_env` variable as an error instead
+  of a warning, matching run start; a non-empty but whitespace-only variable
+  name or helper path is also rejected instead of silently falling back to
+  ambient Pi auth. Secretless CI invocations must export the variable or remove
+  `pi.api_key_env` for config-only checks.
 - **Pi `api_key_helper` validation** — helper paths are trimmed and a
   non-empty but whitespace-only path is rejected consistently in config
   validation, `soda validate`, `soda doctor`, and the settings resolver.

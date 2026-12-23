@@ -15,6 +15,7 @@ import (
 
 	"github.com/decko/soda/internal/claude"
 	"github.com/decko/soda/internal/config"
+	"github.com/decko/soda/internal/pienv"
 	"github.com/decko/soda/internal/runner"
 	"github.com/decko/soda/internal/sandbox"
 	"github.com/spf13/cobra"
@@ -1004,26 +1005,17 @@ func checkPiAuth(env *doctorEnv) checkResult {
 	}
 
 	envName := cfg.Pi.EffectiveAPIKeyEnv()
-	if err := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv); err != nil {
+	helper := cfg.Pi.EffectiveAPIKeyHelper()
+	if err := cfg.ValidatePi(); err != nil {
 		return checkResult{
 			name:     name,
 			passed:   false,
 			required: true,
 			detail:   err.Error(),
-			fix:      "remove pi.api_key_env or set it to a valid environment variable name",
-		}
-	}
-	if err := config.ValidatePiHelper(cfg.Pi.APIKeyHelper); err != nil {
-		return checkResult{
-			name:     name,
-			passed:   false,
-			required: true,
-			detail:   err.Error(),
-			fix:      "remove pi.api_key_helper or set an executable path",
+			fix:      "fix the pi block in soda.yaml",
 		}
 	}
 
-	helper := cfg.Pi.EffectiveAPIKeyHelper()
 	if helper != "" {
 		statFn := env.Stat
 		if statFn == nil {
@@ -1035,7 +1027,7 @@ func checkPiAuth(env *doctorEnv) checkResult {
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not accessible", helper),
+				detail:   fmt.Sprintf("api_key_helper %s is not accessible", shellQuote(helper)),
 				fix:      "point pi.api_key_helper at an executable that prints the API key",
 			}
 		}
@@ -1044,8 +1036,8 @@ func checkPiAuth(env *doctorEnv) checkResult {
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", helper),
-				fix:      fmt.Sprintf("chmod +x %s", helper),
+				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", shellQuote(helper)),
+				fix:      fmt.Sprintf("chmod +x %s", shellQuote(helper)),
 			}
 		}
 		return checkResult{
@@ -1058,12 +1050,16 @@ func checkPiAuth(env *doctorEnv) checkResult {
 
 	if envName != "" {
 		if strings.TrimSpace(env.getenv(envName)) == "" {
+			fix := fmt.Sprintf("set %s in soda's environment before running soda", envName)
+			if pienv.IsShellSafeName(envName) {
+				fix = fmt.Sprintf("export %s=... before running soda", envName)
+			}
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("pi.api_key_env %s is not set or empty", envName),
-				fix:      fmt.Sprintf("export %s=... before running soda", envName),
+				detail:   fmt.Sprintf("pi.api_key_env %s is not set, empty, or whitespace-only", envName),
+				fix:      fix,
 			}
 		}
 		return checkResult{

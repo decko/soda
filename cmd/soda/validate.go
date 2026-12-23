@@ -57,7 +57,13 @@ type validationResult struct {
 }
 
 func (v *validationResult) addError(format string, args ...any) {
-	v.errors = append(v.errors, fmt.Sprintf(format, args...))
+	message := fmt.Sprintf(format, args...)
+	for _, existing := range v.errors {
+		if existing == message {
+			return
+		}
+	}
+	v.errors = append(v.errors, message)
 }
 
 func (v *validationResult) addWarning(format string, args ...any) {
@@ -616,8 +622,7 @@ func validatePiConfig(
 		return
 	}
 
-	validateErr := cfg.ValidatePi()
-	if validateErr != nil {
+	if validateErr := cfg.ValidatePi(); validateErr != nil {
 		result.addError("%v", validateErr)
 	}
 
@@ -635,13 +640,11 @@ func validatePiConfig(
 	envNameErr := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv)
 	helper := cfg.Pi.EffectiveAPIKeyHelper()
 	helperErr := config.ValidatePiHelper(cfg.Pi.APIKeyHelper)
-	if validateErr == nil {
-		switch {
-		case envNameErr != nil:
-			result.addError("%v", envNameErr)
-		case helperErr != nil:
-			result.addError("%v", helperErr)
-		}
+	if envNameErr != nil {
+		result.addError("%v", envNameErr)
+	}
+	if helperErr != nil {
+		result.addError("%v", helperErr)
 	}
 
 	configuredKey := false
@@ -655,14 +658,14 @@ func validatePiConfig(
 		if err != nil {
 			result.addError("pi: api_key_helper %s is not accessible: %v", helper, err)
 		} else if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
-			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", helper, helper)
+			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", helper, shellQuote(helper))
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", helper)
 			configuredKey = true
 		}
 	case envName != "":
 		if strings.TrimSpace(getenv(envName)) == "" {
-			result.addError("pi: api_key_env %s is not set or empty in this shell — export it before running soda", envName)
+			result.addError("pi: api_key_env %s is not set, empty, or whitespace-only in this shell — export it before running soda", envName)
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true

@@ -189,7 +189,7 @@ func ResolvePiSettings(in PiSettingsInput, getenv func(string) string, runHelper
 	case envName != "":
 		key := strings.TrimSpace(getenv(envName))
 		if key == "" {
-			return PiSettings{}, fmt.Errorf("pi: api_key_env %q is not set or empty", envName)
+			return PiSettings{}, fmt.Errorf("pi: api_key_env %q is not set, empty, or whitespace-only", envName)
 		}
 		settings.APIKey = key
 	}
