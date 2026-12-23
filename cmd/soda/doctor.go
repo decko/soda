@@ -1035,21 +1035,22 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		}
 	}
 
-	if cfg.Pi.APIKeyEnv != "" {
-		if env.getenv(cfg.Pi.APIKeyEnv) == "" {
+	envName := cfg.Pi.EffectiveAPIKeyEnv()
+	if envName != "" {
+		if strings.TrimSpace(env.getenv(envName)) == "" {
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("pi.api_key_env %s is not set", cfg.Pi.APIKeyEnv),
-				fix:      fmt.Sprintf("export %s=... before running soda", cfg.Pi.APIKeyEnv),
+				detail:   fmt.Sprintf("pi.api_key_env %s is not set or empty", envName),
+				fix:      fmt.Sprintf("export %s=... before running soda", envName),
 			}
 		}
 		return checkResult{
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_env %s is set%s", cfg.Pi.APIKeyEnv, piAuthOverrideNote(env, cfg)),
+			detail:   fmt.Sprintf("api_key_env %s is set%s", envName, piAuthOverrideNote(env, cfg)),
 		}
 	}
 

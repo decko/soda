@@ -631,6 +631,7 @@ func validatePiConfig(
 	}
 
 	configuredKey := false
+	envName := cfg.Pi.EffectiveAPIKeyEnv()
 	switch {
 	case cfg.Pi.APIKeyHelper != "":
 		info, err := stat(cfg.Pi.APIKeyHelper)
@@ -642,11 +643,11 @@ func validatePiConfig(
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
 			configuredKey = true
 		}
-	case cfg.Pi.APIKeyEnv != "":
-		if getenv(cfg.Pi.APIKeyEnv) == "" {
-			result.addWarning("pi: api_key_env %s is not set in this shell — export it before running soda", cfg.Pi.APIKeyEnv)
+	case envName != "":
+		if strings.TrimSpace(getenv(envName)) == "" {
+			result.addError("pi: api_key_env %s is not set or empty in this shell — export it before running soda", envName)
 		} else {
-			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", cfg.Pi.APIKeyEnv)
+			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true
 		}
 	default:

@@ -603,6 +603,31 @@ func TestResolvePiSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace_env_value_is_an_error", func(t *testing.T) {
+		_, err := ResolvePiSettings(PiSettingsInput{
+			Provider:  "anthropic",
+			Model:     "claude-sonnet-4-6",
+			APIKeyEnv: "PI_KEY",
+		}, envWith(map[string]string{"PI_KEY": " 	\n"}), nil)
+		if err == nil || !strings.Contains(err.Error(), "PI_KEY") {
+			t.Fatalf("expected whitespace-only env value error, got %v", err)
+		}
+	})
+
+	t.Run("whitespace_env_name_uses_ambient_credentials", func(t *testing.T) {
+		settings, err := ResolvePiSettings(PiSettingsInput{
+			Provider:  "anthropic",
+			Model:     "claude-sonnet-4-6",
+			APIKeyEnv: "  	 ",
+		}, noEnv, nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if settings.APIKey != "" {
+			t.Errorf("expected ambient resolution for blank api_key_env, got %+v", settings)
+		}
+	})
+
 	t.Run("failing_helper_is_an_error", func(t *testing.T) {
 		_, err := ResolvePiSettings(PiSettingsInput{
 			Provider:     "anthropic",

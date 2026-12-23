@@ -360,6 +360,13 @@ func (c *Config) EffectivePiModel() string {
 	return c.Model
 }
 
+// EffectiveAPIKeyEnv returns pi.api_key_env with surrounding whitespace
+// removed. A blank result means no environment credential source is
+// configured, matching the runtime settings resolver.
+func (p PiConfig) EffectiveAPIKeyEnv() string {
+	return strings.TrimSpace(p.APIKeyEnv)
+}
+
 // ValidatePi checks the pi block for internal consistency. It returns nil
 // unless runner is "pi", so a leftover pi block cannot break other runners.
 //
@@ -370,13 +377,14 @@ func (c *Config) ValidatePi() error {
 		return nil
 	}
 
-	if c.Pi.APIKeyHelper != "" && c.Pi.APIKeyEnv != "" {
+	envName := c.Pi.EffectiveAPIKeyEnv()
+	if c.Pi.APIKeyHelper != "" && envName != "" {
 		return fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}
 	if c.Pi.Provider != "" && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: provider %q requires a model; set pi.model or the top-level model", c.Pi.Provider)
 	}
-	if (c.Pi.APIKeyHelper != "" || c.Pi.APIKeyEnv != "") && c.EffectivePiModel() == "" {
+	if (c.Pi.APIKeyHelper != "" || envName != "") && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: api_key_helper/api_key_env requires a model; set pi.model or the top-level model")
 	}
 	// Pi has no base-URL override for built-in providers (only models.json),

@@ -75,6 +75,24 @@ func TestValidatePi(t *testing.T) {
 		}
 	})
 
+	t.Run("whitespace_env_is_treated_as_unset", func(t *testing.T) {
+		cfg := &Config{
+			Runner: "pi",
+			Model:  "claude-sonnet-4-6",
+			Pi:     PiConfig{APIKeyHelper: "/bin/key", APIKeyEnv: "  	 "},
+		}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("whitespace-only api_key_env must not conflict with helper: %v", err)
+		}
+	})
+
+	t.Run("whitespace_env_does_not_require_model", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Pi: PiConfig{APIKeyEnv: "  	 "}}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("whitespace-only api_key_env must behave as unset: %v", err)
+		}
+	})
+
 	t.Run("no_provider_or_model_is_allowed", func(t *testing.T) {
 		cfg := &Config{Runner: "pi"}
 		if err := cfg.ValidatePi(); err != nil {

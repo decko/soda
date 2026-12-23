@@ -156,7 +156,10 @@ against (it requires a model). Credentials are resolved in this order:
    environment variable (e.g. `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`), or an
    OAuth subscription.
 
-`api_key_helper` and `api_key_env` are mutually exclusive. A resolved key is
+`api_key_helper` and `api_key_env` are mutually exclusive. `api_key_env` names
+are trimmed, and a blank name counts as unset (ambient). The named variable must
+contain a non-whitespace value: `soda validate`, `soda doctor`, and run start
+all reject an unset, empty, or whitespace-only variable. A resolved key is
 passed to Pi with `--api-key`, Pi's non-persistent runtime override. That
 matters: Pi otherwise prefers the credential stored by `pi auth login` over
 provider environment variables, so an environment-only handoff would let a
