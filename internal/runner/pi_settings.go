@@ -229,6 +229,56 @@ func PiSystemPromptSuffix(schemaJSON string) string {
 		schemaJSON + "\n```\n"
 }
 
+// piModelProvider returns the provider prefix of a "provider/id" model when it
+// names a provider Pi knows, otherwise "".
+func piModelProvider(model string) string {
+	model = strings.TrimSpace(model)
+	if idx := strings.Index(model, "/"); idx > 0 {
+		prefix := strings.ToLower(strings.TrimSpace(model[:idx]))
+		if len(PiProviderEnvVars(prefix)) > 0 {
+			return prefix
+		}
+	}
+	return ""
+}
+
+// PiEffectiveProvider returns the provider a Pi invocation will use: the
+// configured provider, or the provider prefix of the effective model.
+func PiEffectiveProvider(settings PiSettings, opts RunOpts) string {
+	if p := strings.ToLower(strings.TrimSpace(settings.Provider)); p != "" {
+		return p
+	}
+	model := settings.Model
+	if opts.Model != "" {
+		model = opts.Model
+	}
+	return piModelProvider(model)
+}
+
+// ValidatePiModelOverride rejects per-phase model overrides that switch
+// providers away from the runner configuration while a provider-bound key is
+// in use.
+func ValidatePiModelOverride(opts RunOpts, settings PiSettings) error {
+	model := settings.Model
+	if opts.Model != "" {
+		model = opts.Model
+	}
+	if provider := strings.TrimSpace(settings.Provider); provider != "" {
+		if mp := piModelProvider(model); mp != "" && !strings.EqualFold(mp, provider) {
+			return fmt.Errorf("pi: phase model %q uses provider %q but pi.provider is %q; use a model for provider %q or unset pi.provider", model, mp, provider, provider)
+		}
+		return nil
+	}
+	if settings.APIKey != "" {
+		base := piModelProvider(settings.Model)
+		effective := piModelProvider(model)
+		if base != "" && effective != "" && !strings.EqualFold(base, effective) {
+			return fmt.Errorf("pi: phase model %q changes provider from %q to %q while a configured API key is bound to %q; unset pi.api_key_helper/api_key_env or keep the model in provider %q", model, base, effective, base, base)
+		}
+	}
+	return nil
+}
+
 // BuildPiArgs constructs the CLI argument list for a Pi invocation.
 //
 // systemPromptPath is the file holding the rendered phase system prompt; Pi
@@ -311,43 +361,50 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 const piMaxPromptBytes = 128*1024 - 1
 
 // ValidatePiPrompt rejects user prompts that cannot fit in a single argv
-// element on this platform family.
+// element on this platform family. A leading "@" gains a newline in
+// BuildPiArgs, so that byte is reserved here too.
 func ValidatePiPrompt(prompt string) error {
-	if len(prompt) > piMaxPromptBytes {
-		return fmt.Errorf("pi: user prompt is %d bytes, exceeding the %d-byte per-argument OS limit; shorten the prompt or use the claude/opencode runner", len(prompt), piMaxPromptBytes)
+	size := len(prompt)
+	if strings.HasPrefix(prompt, "@") {
+		size++
+	}
+	if size > piMaxPromptBytes {
+		return fmt.Errorf("pi: user prompt is %d bytes, exceeding the %d-byte per-argument OS limit; shorten the prompt or use the claude/opencode runner", size, piMaxPromptBytes)
 	}
 	return nil
 }
 
 // PiWidenedTools returns parameterized tool declarations (e.g. "Bash(git:*)")
 // whose scope qualifier Pi cannot enforce: they map to the unrestricted base
-// tool. Callers warn so the operator knows the phase boundary was widened.
+// tool. Tools that PiTools later drops are not reported as widened.
 func PiWidenedTools(tools []string) []string {
 	var widened []string
 	for _, tool := range tools {
-		if strings.Contains(tool, "(") && MapPiToolName(tool) != "" {
+		if strings.Contains(tool, "(") && piKnownToolNames[MapPiToolName(tool)] {
 			widened = append(widened, tool)
 		}
 	}
 	return widened
 }
 
+// piKnownToolNames is the set of Pi built-in tool names SODA can map to.
+var piKnownToolNames = map[string]bool{
+	"read": true, "write": true, "edit": true, "bash": true,
+	"grep": true, "find": true, "ls": true,
+	"codemode": true, "tool_search": true,
+}
+
 // PiTools maps SODA's canonical tool names to Pi's built-in tool names. It
 // drops entries Pi cannot express (for example MCP-only tools) and returns
 // them so the caller can warn. Order is preserved and duplicates removed.
 func PiTools(tools []string) (mapped []string, dropped []string) {
-	known := map[string]bool{
-		"read": true, "write": true, "edit": true, "bash": true,
-		"grep": true, "find": true, "ls": true,
-		"codemode": true, "tool_search": true,
-	}
 	seen := make(map[string]bool, len(tools))
 	for _, tool := range tools {
 		name := MapPiToolName(tool)
 		if name == "" {
 			continue
 		}
-		if !known[name] {
+		if !piKnownToolNames[name] {
 			dropped = append(dropped, tool)
 			continue
 		}

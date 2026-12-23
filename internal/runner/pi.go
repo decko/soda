@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,6 +66,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			return nil, fmt.Errorf("pi runner: output schema is not valid JSON")
 		}
 	}
+	if err := ValidatePiModelOverride(opts, r.settings); err != nil {
+		return nil, err
+	}
 	if err := ValidatePiPrompt(opts.UserPrompt); err != nil {
 		return nil, err
 	}
@@ -73,7 +78,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 	var systemPromptPath string
 	if opts.SystemPrompt != "" || opts.OutputSchema != "" {
 		content := opts.SystemPrompt + PiSystemPromptSuffix(opts.OutputSchema)
-		path, err := writeSystemPromptFile(opts.WorkDir, content)
+		// Standalone has no sandbox constraint; keep the temp file out of the
+		// git worktree so the agent cannot commit it or dirty status checks.
+		path, err := writeSystemPromptFile("", content)
 		if err != nil {
 			return nil, fmt.Errorf("pi runner: write system prompt: %w", err)
 		}
@@ -100,10 +107,12 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 	}
 
 	// Budget tracking: cancel if cost exceeds budget.
-	budgetCtx := ctx
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	budgetCtx := runCtx
 	var budgetCancel context.CancelFunc
 	if opts.MaxBudgetUSD > 0 {
-		budgetCtx, budgetCancel = context.WithCancel(ctx)
+		budgetCtx, budgetCancel = context.WithCancel(runCtx)
 		defer budgetCancel()
 	}
 
@@ -208,9 +217,13 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			// A truncated stream must surface as a parse failure (a tracked
-			// retry category), not as an uncategorized error.
-			stdoutErr = &ParseError{Err: fmt.Errorf("pi runner: scan stdout: %w", err)}
+			// A scanner failure (e.g. an oversized line) stops reading stdout.
+			// Cancel the child and drain the pipe so a blocked writer cannot
+			// wedge the stderr drain / wg.Wait, and classify oversized lines
+			// as non-retryable rather than a doomed ParseError retry.
+			runCancel()
+			_, _ = io.Copy(io.Discard, stdout)
+			stdoutErr = classifyPiScanError(err)
 		}
 	}()
 
@@ -457,6 +470,16 @@ func (lb *piLimitedBuffer) Write(p []byte) (int, error) {
 
 func (lb *piLimitedBuffer) Bytes() []byte { return lb.buf }
 func (lb *piLimitedBuffer) Len() int      { return len(lb.buf) }
+
+// classifyPiScanError maps a stdout scanner failure to a runner error.
+// Oversized lines are deterministic and must not be retried; other read errors
+// stay parse failures.
+func classifyPiScanError(err error) error {
+	if errors.Is(err, bufio.ErrTooLong) {
+		return fmt.Errorf("pi runner: stdout line exceeds scanner buffer: %w", err)
+	}
+	return &ParseError{Err: fmt.Errorf("pi runner: scan stdout: %w", err)}
+}
 
 // newLineScanner creates a bufio.Scanner configured for JSONL parsing.
 //

@@ -25,16 +25,18 @@ var _ AgentAdapter = (*PiAdapter)(nil)
 // NewPiAdapter resolves the pi binary and returns a PiAdapter.
 //
 // settings carries the same provider/model/credential configuration as the
-// standalone runner. When no agent_dir is configured, the host's default Pi
-// agent directory (~/.pi/agent) is used if it exists: the sandbox overrides
-// HOME, so auth.json and models.json must be addressed explicitly.
+// standalone runner. When no agent_dir is configured and no resolved key is
+// present, the host's default Pi agent directory (~/.pi/agent) is used if it
+// exists: the sandbox overrides HOME, so auth.json and models.json must be
+// addressed explicitly. A configured key makes the ambient store unnecessary,
+// so it is not auto-mounted.
 func NewPiAdapter(settings runner.PiSettings) (*PiAdapter, error) {
 	resolved, readPaths, err := resolvePiPaths(settings.Binary)
 	if err != nil {
 		return nil, err
 	}
 
-	if settings.AgentDir == "" {
+	if settings.AgentDir == "" && settings.APIKey == "" {
 		if home, homeErr := os.UserHomeDir(); homeErr == nil {
 			defaultDir := filepath.Join(home, ".pi", "agent")
 			if info, statErr := os.Stat(defaultDir); statErr == nil && info.IsDir() {
@@ -68,6 +70,9 @@ func (a *PiAdapter) Binary() string {
 // sandbox write path) keeps it readable inside the Landlock profile regardless
 // of where WorkDir lives.
 func (a *PiAdapter) BuildArgs(opts runner.RunOpts, tmpDir string) ([]string, error) {
+	if err := runner.ValidatePiModelOverride(opts, a.settings); err != nil {
+		return nil, err
+	}
 	if err := runner.ValidatePiPrompt(opts.UserPrompt); err != nil {
 		return nil, err
 	}
@@ -176,25 +181,20 @@ func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string, settings 
 	pathDirs = append(pathDirs, "/usr/local/bin", "/usr/bin", "/bin")
 	overrides["PATH"] = strings.Join(pathDirs, ":")
 
-	// Forward ambient credentials only for the selected provider. Forwarding
-	// every provider's variables leaks unrelated host secrets into the phase;
-	// pi.env remains the explicit escape hatch for custom providers.
-	provider := strings.TrimSpace(settings.Provider)
-	if provider == "" {
-		if idx := strings.Index(settings.Model, "/"); idx > 0 {
-			if vars := runner.PiProviderEnvVars(settings.Model[:idx]); len(vars) > 0 {
-				provider = settings.Model[:idx]
+	// Forward ambient credentials only for the selected provider, and only
+	// when no resolved key is in use. Unknown providers fail closed; pi.env
+	// remains the explicit escape hatch for custom providers.
+	provider := runner.PiEffectiveProvider(settings, opts)
+	var credentialVars []string
+	if settings.APIKey == "" {
+		credentialVars = runner.PiProviderEnvVars(provider)
+		if len(credentialVars) == 0 {
+			reason := "no pi.provider selected"
+			if provider != "" {
+				reason = fmt.Sprintf("unknown pi.provider %q", provider)
 			}
+			fmt.Fprintf(os.Stderr, "pi sandbox: warning: %s; not forwarding ambient provider credentials (set pi.provider or pi.env explicitly)\n", reason)
 		}
-	}
-	credentialVars := runner.PiProviderEnvVars(provider)
-	if len(credentialVars) == 0 {
-		credentialVars = runner.PiAllCredentialEnvVars()
-		reason := "no pi.provider selected"
-		if provider != "" {
-			reason = fmt.Sprintf("unknown pi.provider %q", provider)
-		}
-		fmt.Fprintf(os.Stderr, "pi sandbox: warning: %s; forwarding all ambient provider credentials (use pi.env to scope explicitly)\n", reason)
 	}
 
 	// A resolved pi.api_key_helper/api_key_env key is NOT forwarded here: it

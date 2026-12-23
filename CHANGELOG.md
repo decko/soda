@@ -39,6 +39,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Second Pi review follow-ups** — sandbox credential forwarding now fails
+  closed (no all-provider fallback; ambient keys are skipped when a configured
+  key is present) and the default agent dir is not auto-mounted when a key is
+  configured; per-phase model overrides cannot switch providers with a bound
+  key; scanner failures cancel/drain the child and oversized lines are
+  non-retryable; the stream classifier recognizes fatal config strings; the
+  `@` prompt size check accounts for its leading newline; widening warnings
+  ignore dropped tools; the standalone system-prompt temp file stays outside
+  the worktree.
 - **Pi review follow-ups** — fatal stream credential errors stay fatal and
   outrank transient/semantic classifications; prompts over the 128 KiB
   per-argument limit fail before launch; parameterized tool scopes warn when

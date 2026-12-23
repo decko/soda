@@ -173,13 +173,17 @@ custom `agent_dir`).
 
 When no key is configured, the sandbox forwards the ambient credential variables
 for the selected `pi.provider` (or the model's `provider/id` prefix). If no
-known provider is selected, it falls back to all ambient Pi credential variables
-and warns. `pi.env` remains the explicit escape hatch for custom providers.
+known provider can be determined, it forwards none and warns; use `pi.env` as
+the explicit escape hatch for custom providers. When a key is configured, no
+ambient provider credentials are forwarded and a per-phase model override cannot
+switch to a different provider while that key is bound.
 
 `agent_dir` selects a specific Pi configuration directory. This is how you use
 a custom `models.json` (self-hosted or proxy endpoints) or a dedicated set of
 logged-in subscriptions. It is also passed explicitly when the sandbox is
-enabled, because the sandbox otherwise replaces `HOME`.
+enabled, because the sandbox otherwise replaces `HOME`. When no configured key
+is present and `agent_dir` is unset, the sandbox uses `~/.pi/agent` if it
+exists; a configured key does not auto-mount the ambient credential store.
 
 `pi` cannot be combined with `sandbox.proxy.enabled`: Pi has no base-URL
 environment override, so proxied traffic would bypass the proxy. Point the

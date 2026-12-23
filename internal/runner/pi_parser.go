@@ -312,6 +312,27 @@ func piAuthError(message string) bool {
 	return false
 }
 
+// piFatalConfigError reports credential/configuration failures that Pi can
+// report in stream events too. They must fail fast like the exit classifier
+// rather than becoming retryable prompt rewrites.
+func piFatalConfigError(message string) bool {
+	if piAuthError(message) {
+		return true
+	}
+	lower := strings.ToLower(message)
+	for _, pattern := range []string{
+		"no api key found", "no models available", "credentials_not_configured",
+		"unknown provider", "provider_not_found",
+		"unknown model", "model not found", "no model",
+		"auth checks require",
+	} {
+		if strings.Contains(lower, pattern) {
+			return true
+		}
+	}
+	return false
+}
+
 // piFatalError is a non-retryable credential or configuration failure. It is
 // deliberately not a TransientError, ParseError or SemanticError: the pipeline
 // treats it as uncategorized and fails fast without rewriting the prompt.
@@ -335,6 +356,9 @@ func piErrorFromMessage(message string) error {
 	}
 	if piAuthError(message) {
 		return &piFatalError{message: fmt.Sprintf("pi: provider rejected the credential: %s (check pi.api_key_helper/api_key_env, or run: pi auth login <provider>)", message)}
+	}
+	if piFatalConfigError(message) {
+		return &piFatalError{message: fmt.Sprintf("pi: %s (check pi.provider/pi.model/pi.agent_dir and credential configuration)", message)}
 	}
 	if reason := classifyPiError(message); reason != "unknown" {
 		return &TransientError{Reason: reason, Err: fmt.Errorf("pi: %s", message)}

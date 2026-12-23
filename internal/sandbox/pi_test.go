@@ -39,6 +39,52 @@ func fakePiAdapter(t *testing.T, mutate func(*runner.PiSettings)) *PiAdapter {
 	return adapter
 }
 
+func TestNewPiAdapterDefaultAgentDir(t *testing.T) {
+	newSettings := func(t *testing.T, apiKey string) runner.PiSettings {
+		t.Helper()
+		binDir := t.TempDir()
+		fakePi := filepath.Join(binDir, "pi")
+		if err := os.WriteFile(fakePi, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatalf("write fake pi: %v", err)
+		}
+		return runner.PiSettings{Binary: fakePi, Provider: "anthropic", Model: "claude-sonnet-4-6", APIKey: apiKey}
+	}
+
+	t.Run("configured_key_does_not_mount_default_agent_dir", func(t *testing.T) {
+		home := t.TempDir()
+		agentDir := filepath.Join(home, ".pi", "agent")
+		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Setenv("HOME", home)
+
+		adapter, err := NewPiAdapter(newSettings(t, "sk-test"))
+		if err != nil {
+			t.Fatalf("NewPiAdapter: %v", err)
+		}
+		if adapter.settings.AgentDir != "" {
+			t.Errorf("AgentDir = %q, want empty when a key is configured", adapter.settings.AgentDir)
+		}
+	})
+
+	t.Run("ambient_mode_uses_default_agent_dir", func(t *testing.T) {
+		home := t.TempDir()
+		agentDir := filepath.Join(home, ".pi", "agent")
+		if err := os.MkdirAll(agentDir, 0o755); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		t.Setenv("HOME", home)
+
+		adapter, err := NewPiAdapter(newSettings(t, ""))
+		if err != nil {
+			t.Fatalf("NewPiAdapter: %v", err)
+		}
+		if adapter.settings.AgentDir != agentDir {
+			t.Errorf("AgentDir = %q, want %q", adapter.settings.AgentDir, agentDir)
+		}
+	})
+}
+
 func TestPiAdapterBuildArgs(t *testing.T) {
 	adapter := fakePiAdapter(t, nil)
 
@@ -128,6 +174,13 @@ func TestPiAdapterBuildArgs(t *testing.T) {
 		_, err := adapter.BuildArgs(runner.RunOpts{UserPrompt: strings.Repeat("x", 128*1024)}, t.TempDir())
 		if err == nil || !strings.Contains(err.Error(), "per-argument") {
 			t.Fatalf("expected per-argument size error, got %v", err)
+		}
+	})
+
+	t.Run("provider_changing_model_override_rejected", func(t *testing.T) {
+		_, err := adapter.BuildArgs(runner.RunOpts{Model: "openrouter/some-model", UserPrompt: "hi"}, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "pi.provider") {
+			t.Fatalf("expected provider override error, got %v", err)
 		}
 	})
 }
@@ -225,6 +278,37 @@ func TestPiAdapterBuildEnv(t *testing.T) {
 		}
 		if strings.Contains(envMap["PATH"], "/evil") {
 			t.Errorf("PATH = %q, must not be overridden by pi.env", envMap["PATH"])
+		}
+	})
+
+	t.Run("unknown_provider_fails_closed", func(t *testing.T) {
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+		t.Setenv("OPENROUTER_API_KEY", "sk-or")
+		unknown := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.Provider = ""
+			settings.Model = "bare-model"
+			settings.APIKey = ""
+		})
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(unknown.BuildEnv(opts, "/tmp/sandbox", ""))
+		if _, ok := envMap["ANTHROPIC_API_KEY"]; ok {
+			t.Error("ANTHROPIC_API_KEY must not be forwarded when provider is unknown")
+		}
+		if _, ok := envMap["OPENROUTER_API_KEY"]; ok {
+			t.Error("OPENROUTER_API_KEY must not be forwarded when provider is unknown")
+		}
+	})
+
+	t.Run("resolved_key_skips_ambient_forwarding", func(t *testing.T) {
+		t.Setenv("ANTHROPIC_API_KEY", "host-value")
+		keyed := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.Provider = "anthropic"
+			settings.APIKey = "resolved-key"
+		})
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(keyed.BuildEnv(opts, "/tmp/sandbox", ""))
+		if _, ok := envMap["ANTHROPIC_API_KEY"]; ok {
+			t.Error("ambient key must not be forwarded when a resolved key is set")
 		}
 	})
 

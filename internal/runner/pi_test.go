@@ -1,9 +1,12 @@
 package runner
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/exec"
@@ -277,6 +280,23 @@ func TestParsePiStream(t *testing.T) {
 		}
 	})
 
+	t.Run("fatal_config_strings_are_fatal", func(t *testing.T) {
+		messages := []string{
+			"No API key found for anthropic.",
+			"No models available. Use /login to log into a provider via OAuth or API key.",
+			"credentials_not_configured",
+			`Unknown provider "notreal".`,
+			"Unknown model foo/bar",
+		}
+		for _, msg := range messages {
+			stream := fmt.Sprintf(`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":%q}}`, msg) + "\n"
+			_, err := ParsePiStream([]byte(stream), nil)
+			if err == nil || !piIsFatal(err) {
+				t.Errorf("message %q: expected fatal config error, got %v", msg, err)
+			}
+		}
+	})
+
 	t.Run("multi_megabyte_line_is_parsed", func(t *testing.T) {
 		// agent_end embeds the whole message array; a write tool call embeds
 		// file contents. Lines above 1 MiB are normal on real runs.
@@ -434,10 +454,43 @@ func TestValidatePiPrompt(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "per-argument") {
 		t.Fatalf("oversized prompt must fail with the OS limit message, got %v", err)
 	}
+	if err := ValidatePiPrompt("@" + strings.Repeat("x", piMaxPromptBytes-2)); err != nil {
+		t.Errorf("@ prompt at boundary must be accepted: %v", err)
+	}
+	if err := ValidatePiPrompt("@" + strings.Repeat("x", piMaxPromptBytes-1)); err == nil {
+		t.Error("@ prompt one byte over must be rejected")
+	}
+}
+
+func TestValidatePiModelOverride(t *testing.T) {
+	if err := ValidatePiModelOverride(RunOpts{Model: "openrouter/foo"}, PiSettings{Provider: "anthropic", Model: "claude-sonnet-4-6"}); err == nil {
+		t.Error("expected provider mismatch error")
+	}
+	if err := ValidatePiModelOverride(RunOpts{Model: "claude-opus"}, PiSettings{Provider: "anthropic", Model: "claude-sonnet-4-6"}); err != nil {
+		t.Errorf("same-provider override should pass: %v", err)
+	}
+	if err := ValidatePiModelOverride(RunOpts{Model: "anthropic/bar"}, PiSettings{Model: "openrouter/foo", APIKey: "sk"}); err == nil {
+		t.Error("expected cross-provider override with bound key to fail")
+	}
+	if err := ValidatePiModelOverride(RunOpts{Model: "openrouter/bar"}, PiSettings{Model: "openrouter/foo", APIKey: "sk"}); err != nil {
+		t.Errorf("same-provider override with bound key should pass: %v", err)
+	}
+}
+
+func TestClassifyPiScanError(t *testing.T) {
+	oversize := classifyPiScanError(bufio.ErrTooLong)
+	var pe *ParseError
+	if errors.As(oversize, &pe) {
+		t.Error("oversized line must not be a retryable ParseError")
+	}
+	readErr := classifyPiScanError(io.ErrUnexpectedEOF)
+	if !errors.As(readErr, &pe) {
+		t.Errorf("read error should remain ParseError, got %v", readErr)
+	}
 }
 
 func TestPiWidenedTools(t *testing.T) {
-	got := PiWidenedTools([]string{"Read", "Bash(git:*)", "Grep", "Read(file)"})
+	got := PiWidenedTools([]string{"Read", "Bash(git:*)", "Grep", "Read(file)", "mcp__x__y(z)"})
 	if strings.Join(got, ",") != "Bash(git:*),Read(file)" {
 		t.Errorf("PiWidenedTools = %v", got)
 	}
