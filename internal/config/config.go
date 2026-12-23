@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/decko/soda/internal/pienv"
 )
 
 // maxConventionChecklistBytes is the hard limit on the convention_checklist
@@ -361,10 +363,31 @@ func (c *Config) EffectivePiModel() string {
 }
 
 // EffectiveAPIKeyEnv returns pi.api_key_env with surrounding whitespace
-// removed. A blank result means no environment credential source is
-// configured, matching the runtime settings resolver.
+// removed. An empty raw value means no environment credential source is
+// configured; a non-empty value that trims to empty is invalid and must be
+// rejected with ValidatePiEnvName before use.
 func (p PiConfig) EffectiveAPIKeyEnv() string {
-	return strings.TrimSpace(p.APIKeyEnv)
+	return pienv.EffectiveName(p.APIKeyEnv)
+}
+
+// EffectiveAPIKeyHelper returns pi.api_key_helper with surrounding whitespace
+// removed. An empty raw value means no helper; a non-empty value that trims to
+// empty is invalid and must be rejected with ValidatePiHelper.
+func (p PiConfig) EffectiveAPIKeyHelper() string {
+	return pienv.EffectiveHelper(p.APIKeyHelper)
+}
+
+// ValidatePiEnvName validates a configured pi.api_key_env value. An omitted
+// (empty) value is valid and means ambient Pi auth; a present but blank or
+// syntactically invalid name is an error.
+func ValidatePiEnvName(raw string) error {
+	return pienv.ValidateName(raw)
+}
+
+// ValidatePiHelper validates a configured pi.api_key_helper value. An omitted
+// (empty) value is valid; a present but blank path is an error.
+func ValidatePiHelper(raw string) error {
+	return pienv.ValidateHelper(raw)
 }
 
 // ValidatePi checks the pi block for internal consistency. It returns nil
@@ -377,18 +400,21 @@ func (c *Config) ValidatePi() error {
 		return nil
 	}
 
-	rawEnv := c.Pi.APIKeyEnv
-	envName := c.Pi.EffectiveAPIKeyEnv()
-	if rawEnv != "" && envName == "" {
-		return fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
+	if err := ValidatePiEnvName(c.Pi.APIKeyEnv); err != nil {
+		return err
 	}
-	if c.Pi.APIKeyHelper != "" && envName != "" {
+	if err := ValidatePiHelper(c.Pi.APIKeyHelper); err != nil {
+		return err
+	}
+	envName := c.Pi.EffectiveAPIKeyEnv()
+	helper := c.Pi.EffectiveAPIKeyHelper()
+	if helper != "" && envName != "" {
 		return fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}
 	if c.Pi.Provider != "" && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: provider %q requires a model; set pi.model or the top-level model", c.Pi.Provider)
 	}
-	if (c.Pi.APIKeyHelper != "" || envName != "") && c.EffectivePiModel() == "" {
+	if (helper != "" || envName != "") && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: api_key_helper/api_key_env requires a model; set pi.model or the top-level model")
 	}
 	// Pi has no base-URL override for built-in providers (only models.json),

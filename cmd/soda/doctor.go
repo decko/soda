@@ -1004,28 +1004,38 @@ func checkPiAuth(env *doctorEnv) checkResult {
 	}
 
 	envName := cfg.Pi.EffectiveAPIKeyEnv()
-	if cfg.Pi.APIKeyEnv != "" && envName == "" {
+	if err := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv); err != nil {
 		return checkResult{
 			name:     name,
 			passed:   false,
 			required: true,
-			detail:   "pi.api_key_env is blank",
-			fix:      "remove pi.api_key_env or set a variable name",
+			detail:   err.Error(),
+			fix:      "remove pi.api_key_env or set it to a valid environment variable name",
+		}
+	}
+	if err := config.ValidatePiHelper(cfg.Pi.APIKeyHelper); err != nil {
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   err.Error(),
+			fix:      "remove pi.api_key_helper or set an executable path",
 		}
 	}
 
-	if cfg.Pi.APIKeyHelper != "" {
+	helper := cfg.Pi.EffectiveAPIKeyHelper()
+	if helper != "" {
 		statFn := env.Stat
 		if statFn == nil {
 			statFn = os.Stat
 		}
-		info, err := statFn(cfg.Pi.APIKeyHelper)
+		info, err := statFn(helper)
 		if err != nil {
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not accessible", cfg.Pi.APIKeyHelper),
+				detail:   fmt.Sprintf("api_key_helper %s is not accessible", helper),
 				fix:      "point pi.api_key_helper at an executable that prints the API key",
 			}
 		}
@@ -1034,15 +1044,15 @@ func checkPiAuth(env *doctorEnv) checkResult {
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", cfg.Pi.APIKeyHelper),
-				fix:      fmt.Sprintf("chmod +x %s", cfg.Pi.APIKeyHelper),
+				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", helper),
+				fix:      fmt.Sprintf("chmod +x %s", helper),
 			}
 		}
 		return checkResult{
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_helper configured: %s%s", cfg.Pi.APIKeyHelper, piAuthOverrideNote(env, cfg)),
+			detail:   fmt.Sprintf("api_key_helper configured: %s%s", helper, piAuthOverrideNote(env, cfg)),
 		}
 	}
 

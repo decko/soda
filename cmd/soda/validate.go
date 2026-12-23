@@ -616,8 +616,9 @@ func validatePiConfig(
 		return
 	}
 
-	if err := cfg.ValidatePi(); err != nil {
-		result.addError("%v", err)
+	validateErr := cfg.ValidatePi()
+	if validateErr != nil {
+		result.addError("%v", validateErr)
 	}
 
 	model := cfg.EffectivePiModel()
@@ -630,17 +631,33 @@ func validatePiConfig(
 		result.addWarning("pi: no provider or model configured — pi will use its own default model")
 	}
 
-	configuredKey := false
 	envName := cfg.Pi.EffectiveAPIKeyEnv()
+	envNameErr := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv)
+	helper := cfg.Pi.EffectiveAPIKeyHelper()
+	helperErr := config.ValidatePiHelper(cfg.Pi.APIKeyHelper)
+	if validateErr == nil {
+		switch {
+		case envNameErr != nil:
+			result.addError("%v", envNameErr)
+		case helperErr != nil:
+			result.addError("%v", helperErr)
+		}
+	}
+
+	configuredKey := false
 	switch {
-	case cfg.Pi.APIKeyHelper != "":
-		info, err := stat(cfg.Pi.APIKeyHelper)
+	case envNameErr != nil:
+		fmt.Fprintf(w, "✗ pi auth: %v\n", envNameErr)
+	case helperErr != nil:
+		fmt.Fprintf(w, "✗ pi auth: %v\n", helperErr)
+	case helper != "":
+		info, err := stat(helper)
 		if err != nil {
-			result.addError("pi: api_key_helper %s is not accessible: %v", cfg.Pi.APIKeyHelper, err)
+			result.addError("pi: api_key_helper %s is not accessible: %v", helper, err)
 		} else if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
-			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
+			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", helper, helper)
 		} else {
-			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
+			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", helper)
 			configuredKey = true
 		}
 	case envName != "":
@@ -650,10 +667,6 @@ func validatePiConfig(
 			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true
 		}
-	case cfg.Pi.APIKeyEnv != "":
-		// ValidatePi already reported the blank variable name; do not claim
-		// that ambient credentials are in use.
-		fmt.Fprintln(w, "✗ pi auth: api_key_env is blank")
 	default:
 		fmt.Fprintln(w, "✓ pi auth: ambient (pi auth.json, provider env vars, or OAuth login)")
 	}

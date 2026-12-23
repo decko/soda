@@ -28,8 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Pi `api_key_env` validation** — `soda validate` now reports an unset,
   empty, or whitespace-only `pi.api_key_env` variable as an error instead of a
-  warning, matching run start; a present but blank variable name is also
-  rejected instead of silently falling back to ambient Pi auth.
+  warning, matching run start; a non-empty but whitespace-only variable name is
+  also rejected instead of silently falling back to ambient Pi auth. Secretless
+  CI invocations must export the variable or remove `pi.api_key_env` for
+  config-only checks.
+- **Pi `api_key_helper` validation** — helper paths are trimmed and a
+  non-empty but whitespace-only path is rejected consistently in config
+  validation, `soda validate`, `soda doctor`, and the settings resolver.
 - **Pi runner invocation** — phases now run as `pi --mode json --no-session
   --no-context-files --no-skills --no-extensions --no-mcp`, with the system
   prompt passed via `--system-prompt <file>` and tools via `--tools`. The phase
@@ -43,10 +48,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pi `api_key_env` trimming** — `api_key_env` names and the named variable's
-  value are trimmed consistently in `soda validate`, `soda doctor`, and the
-  settings resolver; surrounding whitespace on a non-blank key is stripped
-  before it is passed to Pi.
+- **Pi credential field trimming** — `api_key_env` names and values, plus
+  `api_key_helper` paths, are trimmed consistently; `soda validate` and
+  `soda doctor` now use the trimmed name for lookups and reject invalid
+  environment variable names without interpolating them into shell hints. The
+  resolver already trimmed values; validation and diagnostics now match it.
 - **Second Pi review follow-ups** — sandbox credential forwarding now fails
   closed (no all-provider fallback; ambient keys are skipped when a configured
   key is present) and the default agent dir is not auto-mounted when a key is

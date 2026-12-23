@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/decko/soda/internal/pienv"
 )
 
 // PiSettings carries everything the Pi CLI needs beyond a phase's prompts:
@@ -154,12 +156,14 @@ func ResolvePiSettings(in PiSettingsInput, getenv func(string) string, runHelper
 		ExtraEnv: in.ExtraEnv,
 	}
 
-	helper := strings.TrimSpace(in.APIKeyHelper)
-	rawEnv := in.APIKeyEnv
-	envName := strings.TrimSpace(rawEnv)
-	if rawEnv != "" && envName == "" {
-		return PiSettings{}, fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
+	if err := pienv.ValidateName(in.APIKeyEnv); err != nil {
+		return PiSettings{}, err
 	}
+	if err := pienv.ValidateHelper(in.APIKeyHelper); err != nil {
+		return PiSettings{}, err
+	}
+	helper := pienv.EffectiveHelper(in.APIKeyHelper)
+	envName := pienv.EffectiveName(in.APIKeyEnv)
 	if helper != "" && envName != "" {
 		return PiSettings{}, fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}

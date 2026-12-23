@@ -167,6 +167,60 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		if !strings.Contains(r.detail, "api_key_env is blank") {
 			t.Errorf("detail = %q", r.detail)
 		}
+		if strings.Contains(r.fix, "export") {
+			t.Errorf("fix = %q, must not suggest exporting an invalid name", r.fix)
+		}
+	})
+
+	t.Run("padded_variable_uses_trimmed_name", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "  PI_TEST_KEY  "},
+		}
+		env := piEnv(cfg)
+		var lookedUp string
+		env.Getenv = func(key string) string {
+			lookedUp = key
+			if key == "PI_TEST_KEY" {
+				return "sk-test"
+			}
+			return ""
+		}
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected required pass, got %+v", r)
+		}
+		if lookedUp != "PI_TEST_KEY" {
+			t.Errorf("Getenv looked up %q, want trimmed PI_TEST_KEY", lookedUp)
+		}
+	})
+
+	t.Run("empty_variable_name_is_ambient", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyEnv: ""}}
+		env := piEnv(cfg)
+		env.RunCmd = func(name string, args ...string) (string, error) {
+			if name == "pi" && len(args) > 0 && args[0] == "auth" {
+				return `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil
+			}
+			return "", nil
+		}
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected delegate pass for ambient auth, got %+v", r)
+		}
+	})
+
+	t.Run("invalid_variable_name_fails", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyEnv: "MY KEY"}}
+		env := piEnv(cfg)
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected failure for invalid env name, got %+v", r)
+		}
+		if strings.Contains(r.fix, "export") {
+			t.Errorf("fix = %q, must not suggest exporting an invalid name", r.fix)
+		}
 	})
 }
 
@@ -458,6 +512,63 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 		if strings.Contains(buf.String(), "ambient") {
 			t.Errorf("output = %q, must not claim ambient auth for a blank name", buf.String())
+		}
+	})
+
+	t.Run("padded_env_name_lookup_uses_trimmed_name", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "  PI_KEY  "},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		getenv := func(key string) string {
+			if key == "PI_KEY" {
+				return "sk-test"
+			}
+			return ""
+		}
+		validatePiConfig(&buf, result, cfg, getenv, statOK)
+		if result.hasErrors() || len(result.warnings) != 0 {
+			t.Fatalf("unexpected findings: %+v", result)
+		}
+		if !strings.Contains(buf.String(), "api_key_env PI_KEY (set)") {
+			t.Errorf("output = %q, want trimmed env name lookup", buf.String())
+		}
+	})
+
+	t.Run("invalid_env_name_is_an_error", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "MY KEY"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for an invalid api_key_env name")
+		}
+		if !strings.Contains(result.errors[0], "not a valid environment variable name") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("empty_env_name_is_ambient", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: ""},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if result.hasErrors() || len(result.warnings) != 0 {
+			t.Fatalf("unexpected findings: %+v", result)
+		}
+		if !strings.Contains(buf.String(), "ambient") {
+			t.Errorf("output = %q, want ambient credentials", buf.String())
 		}
 	})
 

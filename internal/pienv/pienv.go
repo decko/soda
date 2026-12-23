@@ -1,0 +1,55 @@
+// Package pienv holds the shared rules for Pi credential-source configuration
+// values (api_key_env and api_key_helper), so config validation, validate,
+// doctor, and the runtime resolver apply identical trimming and validation.
+package pienv
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+var envVarNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// EffectiveName returns an api_key_env value with surrounding whitespace
+// removed. An empty raw value means no env credential source; a non-empty
+// value that trims to empty is invalid and must be rejected with ValidateName.
+func EffectiveName(raw string) string {
+	return strings.TrimSpace(raw)
+}
+
+// EffectiveHelper returns an api_key_helper value with surrounding whitespace
+// removed. An empty raw value means no helper; a non-empty value that trims to
+// empty is invalid and must be rejected with ValidateHelper.
+func EffectiveHelper(raw string) string {
+	return strings.TrimSpace(raw)
+}
+
+// ValidateName validates a configured pi.api_key_env value. An omitted
+// (empty) value is valid and means ambient Pi auth; a present but blank or
+// syntactically invalid name is an error.
+func ValidateName(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	name := EffectiveName(raw)
+	if name == "" {
+		return fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
+	}
+	if !envVarNamePattern.MatchString(name) {
+		return fmt.Errorf("pi: api_key_env %q is not a valid environment variable name", name)
+	}
+	return nil
+}
+
+// ValidateHelper validates a configured pi.api_key_helper value. An omitted
+// (empty) value is valid; a present but blank path is an error.
+func ValidateHelper(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	if EffectiveHelper(raw) == "" {
+		return fmt.Errorf("pi: api_key_helper is blank; remove the key or set an executable path")
+	}
+	return nil
+}
