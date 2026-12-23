@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 var shellSafeNamePattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
@@ -40,6 +41,9 @@ func ValidateName(raw string) error {
 	if name == "" {
 		return fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
 	}
+	if !utf8.ValidString(name) {
+		return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use valid UTF-8 without whitespace, control characters, or '='")
+	}
 	for _, r := range name {
 		if r == '=' || unicode.IsSpace(r) || unicode.IsControl(r) {
 			return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use a name without whitespace, control characters, or '='")
@@ -52,6 +56,22 @@ func ValidateName(raw string) error {
 // variable name in a POSIX shell hint.
 func IsShellSafeName(name string) bool {
 	return shellSafeNamePattern.MatchString(name)
+}
+
+// ShellQuote returns value quoted for safe copy-paste into a POSIX shell
+// command by wrapping it in single quotes and escaping embedded single quotes.
+func ShellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
+}
+
+// EnvHint returns an actionable hint for setting an environment variable.
+// Only shell-identifier names get an export command; other names (accepted by
+// the process environment) use env with a quoted NAME=... assignment.
+func EnvHint(name string) string {
+	if IsShellSafeName(name) {
+		return fmt.Sprintf("export %s=... before running soda", name)
+	}
+	return fmt.Sprintf("set it before running soda, e.g. env %s soda ...", ShellQuote(name+"=..."))
 }
 
 // ValidateHelper validates a configured pi.api_key_helper value. An omitted

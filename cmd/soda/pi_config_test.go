@@ -234,6 +234,9 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		if strings.Contains(r.fix, "export") {
 			t.Errorf("fix = %q, must not emit an export hint for a non-shell-safe name", r.fix)
 		}
+		if !strings.Contains(r.fix, "env 'a-b=...' soda") {
+			t.Errorf("fix = %q, want actionable env hint", r.fix)
+		}
 		if !strings.Contains(r.detail, "not set, empty, or whitespace-only") {
 			t.Errorf("detail = %q", r.detail)
 		}
@@ -296,7 +299,7 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		if r.passed {
 			t.Fatalf("expected failure for non-executable helper, got %+v", r)
 		}
-		want := "chmod +x '" + helper + "'"
+		want := "chmod +x -- '" + helper + "'"
 		if !strings.Contains(r.fix, want) {
 			t.Errorf("fix = %q, want quoted path %q", r.fix, want)
 		}
@@ -656,6 +659,43 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 		if statted != helper {
 			t.Errorf("stat(%q), want trimmed %q", statted, helper)
+		}
+	})
+
+	t.Run("unset_env_non_shell_safe_name_uses_env_hint", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "a-b"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for unset api_key_env")
+		}
+		if strings.Contains(result.errors[0], "export") {
+			t.Errorf("errors = %v, must not emit an export hint for a non-shell-safe name", result.errors)
+		}
+		if !strings.Contains(result.errors[0], "env 'a-b=...' soda") {
+			t.Errorf("errors = %v, want actionable env hint", result.errors)
+		}
+	})
+
+	t.Run("blank_env_and_helper_has_one_error_per_field", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyEnv: "  ", APIKeyHelper: "  "},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
+		if len(result.errors) != 2 {
+			t.Fatalf("errors = %v, want one error per invalid field", result.errors)
+		}
+		if result.errors[0] == result.errors[1] {
+			t.Errorf("duplicate error: %v", result.errors)
 		}
 	})
 

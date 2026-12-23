@@ -12,6 +12,7 @@ import (
 
 	"github.com/decko/soda/internal/config"
 	"github.com/decko/soda/internal/git"
+	"github.com/decko/soda/internal/pienv"
 	"github.com/decko/soda/internal/pipeline"
 	"github.com/decko/soda/internal/runner"
 	"github.com/decko/soda/internal/sandbox"
@@ -57,13 +58,7 @@ type validationResult struct {
 }
 
 func (v *validationResult) addError(format string, args ...any) {
-	message := fmt.Sprintf(format, args...)
-	for _, existing := range v.errors {
-		if existing == message {
-			return
-		}
-	}
-	v.errors = append(v.errors, message)
+	v.errors = append(v.errors, fmt.Sprintf(format, args...))
 }
 
 func (v *validationResult) addWarning(format string, args ...any) {
@@ -622,9 +617,7 @@ func validatePiConfig(
 		return
 	}
 
-	if validateErr := cfg.ValidatePi(); validateErr != nil {
-		result.addError("%v", validateErr)
-	}
+	validateErr := cfg.ValidatePi()
 
 	model := cfg.EffectivePiModel()
 	switch {
@@ -640,12 +633,19 @@ func validatePiConfig(
 	envNameErr := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv)
 	helper := cfg.Pi.EffectiveAPIKeyHelper()
 	helperErr := config.ValidatePiHelper(cfg.Pi.APIKeyHelper)
-	if envNameErr != nil {
-		result.addError("%v", envNameErr)
+	// ValidatePi already reports the first pi configuration error; dedupe
+	// field-level errors locally instead of changing validationResult globally.
+	seenErrors := map[string]bool{}
+	addPiError := func(err error) {
+		if err == nil || seenErrors[err.Error()] {
+			return
+		}
+		seenErrors[err.Error()] = true
+		result.addError("%v", err)
 	}
-	if helperErr != nil {
-		result.addError("%v", helperErr)
-	}
+	addPiError(validateErr)
+	addPiError(envNameErr)
+	addPiError(helperErr)
 
 	configuredKey := false
 	switch {
@@ -658,14 +658,14 @@ func validatePiConfig(
 		if err != nil {
 			result.addError("pi: api_key_helper %s is not accessible: %v", helper, err)
 		} else if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
-			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", helper, shellQuote(helper))
+			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x -- %s)", helper, pienv.ShellQuote(helper))
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", helper)
 			configuredKey = true
 		}
 	case envName != "":
 		if strings.TrimSpace(getenv(envName)) == "" {
-			result.addError("pi: api_key_env %s is not set, empty, or whitespace-only in this shell — export it before running soda", envName)
+			result.addError("pi: api_key_env %s is not set, empty, or whitespace-only in this shell — %s", envName, pienv.EnvHint(envName))
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true

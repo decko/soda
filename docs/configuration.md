@@ -162,7 +162,8 @@ whitespace is not representable). An omitted or empty `api_key_env` means
 ambient Pi auth. A non-empty but whitespace-only name or helper path is
 rejected, as is a variable name containing whitespace, control characters, or
 `=`; names with dashes, dots, or a leading digit remain valid because the
-process environment accepts them. The named variable must contain a
+process environment accepts them (POSIX `export` cannot set those; use `env
+'NAME=...' soda ...`). The named variable must contain a
 non-whitespace value; surrounding whitespace is stripped and the trimmed value
 is passed to Pi with `--api-key`, Pi's non-persistent runtime override. `soda
 validate`, `soda doctor`, and run start all reject an unset, empty, or
@@ -175,9 +176,10 @@ uses. The trade-off is that the key appears in the process's argument list on
 this host for the duration of a phase.
 
 `soda validate` now reports these errors (previously a warning) so a
-configuration that cannot start no longer validates cleanly; for config-only CI
-checks without secrets, remove `api_key_env` from the config or export the
-variable.
+configuration that cannot start no longer validates cleanly. For config-only CI
+checks without secrets, set the variable to a non-empty dummy value in the job
+environment, or remove `api_key_env` only if ambient `pi auth login` credentials
+are intended — removing it changes runtime credential selection.
 
 When a credential for the same provider is also saved in `agent_dir/auth.json`
 (from `pi auth login`), `soda validate` and `soda doctor` call out that the
