@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/decko/soda/internal/runner"
@@ -13,21 +14,46 @@ import (
 
 // PiAdapter implements AgentAdapter for the Pi coding agent CLI.
 type PiAdapter struct {
-	binary    string   // resolved absolute path to pi binary
-	readPaths []string // read paths needed for pi binary
+	binary    string            // resolved absolute path to pi binary
+	settings  runner.PiSettings // provider/model/credential settings
+	readPaths []string          // read paths needed for pi binary and agent dir
 }
 
 // compile-time interface check
 var _ AgentAdapter = (*PiAdapter)(nil)
 
 // NewPiAdapter resolves the pi binary and returns a PiAdapter.
-func NewPiAdapter(binary string) (*PiAdapter, error) {
-	resolved, readPaths, err := resolvePiPaths(binary)
+//
+// settings carries the same provider/model/credential configuration as the
+// standalone runner. When no agent_dir is configured and no resolved key is
+// present, the host's default Pi agent directory (~/.pi/agent) is used if it
+// exists: the sandbox overrides HOME, so auth.json and models.json must be
+// addressed explicitly. A configured key makes the ambient store unnecessary,
+// so it is not auto-mounted.
+func NewPiAdapter(settings runner.PiSettings) (*PiAdapter, error) {
+	resolved, readPaths, err := resolvePiPaths(settings.Binary)
 	if err != nil {
 		return nil, err
 	}
+
+	if settings.AgentDir == "" && settings.APIKey == "" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil {
+			defaultDir := filepath.Join(home, ".pi", "agent")
+			if info, statErr := os.Stat(defaultDir); statErr == nil && info.IsDir() {
+				settings.AgentDir = defaultDir
+			}
+		}
+	}
+	if settings.AgentDir != "" {
+		if abs, absErr := filepath.Abs(settings.AgentDir); absErr == nil {
+			settings.AgentDir = abs
+		}
+		readPaths = append(readPaths, settings.AgentDir)
+	}
+
 	return &PiAdapter{
 		binary:    resolved,
+		settings:  settings,
 		readPaths: readPaths,
 	}, nil
 }
@@ -37,55 +63,35 @@ func (a *PiAdapter) Binary() string {
 	return a.binary
 }
 
-// BuildArgs writes temporary files (system prompt) into the workspace directory
-// and returns the CLI argument list for a Pi invocation.
+// BuildArgs writes the phase system prompt into the sandbox temp directory and
+// returns the CLI argument list for a Pi invocation.
 //
-// Pi discovers system prompts from cwd-relative .pi/SYSTEM.md; the sandbox
-// process runs with WorkDir as its working directory, so the prompt must live
-// there. When opts.WorkDir is empty (unit tests calling BuildArgs directly),
-// tmpDir is used as a safe fallback.
+// Pi reads --system-prompt from a file path. Writing the prompt to tmpDir (a
+// sandbox write path) keeps it readable inside the Landlock profile regardless
+// of where WorkDir lives.
 func (a *PiAdapter) BuildArgs(opts runner.RunOpts, tmpDir string) ([]string, error) {
-	// Write system prompt to {workDir}/.pi/SYSTEM.md so Pi can discover it
-	// relative to its working directory. Fall back to tmpDir when WorkDir is
-	// unset (direct unit-test calls that do not exercise the full runner path).
-	if opts.SystemPrompt != "" {
-		promptDir := opts.WorkDir
-		if promptDir == "" {
-			promptDir = tmpDir
-		}
-		piDir := filepath.Join(promptDir, ".pi")
-		if err := os.MkdirAll(piDir, 0o755); err != nil {
-			return nil, fmt.Errorf("sandbox: create .pi directory: %w", err)
-		}
-		promptPath := filepath.Join(piDir, "SYSTEM.md")
-		if err := os.WriteFile(promptPath, []byte(opts.SystemPrompt), 0o644); err != nil {
+	if err := runner.ValidatePiModelOverride(opts, a.settings); err != nil {
+		return nil, err
+	}
+	if err := runner.ValidatePiPrompt(opts.UserPrompt); err != nil {
+		return nil, err
+	}
+	var systemPromptPath string
+	if opts.SystemPrompt != "" || opts.OutputSchema != "" {
+		promptPath := filepath.Join(tmpDir, "pi-system-prompt.md")
+		content := opts.SystemPrompt + runner.PiSystemPromptSuffix(opts.OutputSchema)
+		if err := os.WriteFile(promptPath, []byte(content), 0o644); err != nil {
 			return nil, fmt.Errorf("sandbox: write pi system prompt: %w", err)
 		}
+		systemPromptPath = promptPath
 	}
 
-	args := []string{
-		"--print",
-		"--output-format", "stream-json",
-	}
-
-	if opts.Model != "" {
-		args = append(args, "--model", opts.Model)
-	}
-
-	// Map and add allowed tools.
-	for _, tool := range opts.AllowedTools {
-		args = append(args, "--allowed-tools", runner.MapPiToolName(tool))
-	}
-
-	// Append user prompt as positional arg.
-	args = append(args, "-p", opts.UserPrompt)
-
-	return args, nil
+	return runner.BuildPiArgs(opts, a.settings, systemPromptPath), nil
 }
 
 // BuildEnv returns the environment variables for a sandboxed Pi process.
 func (a *PiAdapter) BuildEnv(opts runner.RunOpts, tmpDir string, proxyURL string) []string {
-	return piEnv(tmpDir, opts, a.binary, proxyURL)
+	return piEnv(tmpDir, opts, a.binary, proxyURL, a.settings)
 }
 
 // ParseOutput parses buffered stdout from a Pi invocation into a RunResult.
@@ -96,12 +102,13 @@ func (a *PiAdapter) ParseOutput(stdout []byte, opts runner.RunOpts) (*runner.Run
 	}
 
 	runResult := &runner.RunResult{
-		Output:    result.Output,
-		RawText:   result.RawText,
-		CostUSD:   result.CostUSD,
-		TokensIn:  result.TokensIn,
-		TokensOut: result.TokensOut,
-		Turns:     result.Turns,
+		Output:        result.Output,
+		RawText:       result.RawText,
+		CostUSD:       result.CostUSD,
+		TokensIn:      result.TokensIn,
+		TokensOut:     result.TokensOut,
+		CacheTokensIn: result.CacheTokens,
+		Turns:         result.Turns,
 	}
 
 	// Validate output against schema if provided.
@@ -154,38 +161,58 @@ func resolvePiPaths(binary string) (resolved string, readPaths []string, err err
 	return resolved, readPaths, nil
 }
 
-// piEnv builds the environment for a sandboxed Pi process.
-// When proxyURL is non-empty, real credentials are NOT passed to the sandbox.
-func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string) []string {
-	env := []string{
-		"HOME=" + tmpDir,
-		"TMPDIR=" + tmpDir,
-		"LANG=" + envOrDefault("LANG", "en_US.UTF-8"),
+// piEnv builds the environment for a sandboxed Pi process. It forwards pi.env
+// overrides, the ambient provider credentials Pi reads, and git credentials;
+// credentials resolved from soda.yaml travel on the command line instead.
+func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string, settings runner.PiSettings) []string {
+	// pi.env is explicit operator intent for non-reserved keys, but sandbox-
+	// controlled variables must not be overridable by it.
+	overrides := map[string]string{}
+	for key, val := range settings.ExtraEnv {
+		overrides[key] = val
 	}
+
+	overrides["HOME"] = tmpDir
+	overrides["TMPDIR"] = tmpDir
+	overrides["LANG"] = envOrDefault("LANG", "en_US.UTF-8")
 
 	// PATH: include pi binary dir, standard paths.
 	pathDirs := []string{filepath.Dir(piBin)}
 	pathDirs = append(pathDirs, "/usr/local/bin", "/usr/bin", "/bin")
-	env = append(env, "PATH="+strings.Join(pathDirs, ":"))
+	overrides["PATH"] = strings.Join(pathDirs, ":")
 
-	if proxyURL != "" {
-		// Proxy mode: the proxy on the host side handles authentication.
-		env = append(env,
-			"ANTHROPIC_API_KEY=sk-proxy-nonce",
-			"ANTHROPIC_BASE_URL="+proxyURL,
-		)
-	} else {
-		// Direct mode: pass through real credentials.
-		credentialVars := []string{
-			"ANTHROPIC_API_KEY",
-			"PI_API_KEY",
-		}
-		for _, key := range credentialVars {
-			if val := os.Getenv(key); val != "" {
-				env = append(env, key+"="+val)
+	// Forward ambient credentials only for the selected provider, and only
+	// when no resolved key is in use. Unknown providers fail closed; pi.env
+	// remains the explicit escape hatch for custom providers.
+	provider := runner.PiEffectiveProvider(settings, opts)
+	var credentialVars []string
+	if settings.APIKey == "" {
+		credentialVars = runner.PiProviderEnvVars(provider)
+		if len(credentialVars) == 0 {
+			reason := "no pi.provider selected"
+			if provider != "" {
+				reason = fmt.Sprintf("unknown pi.provider %q", provider)
 			}
+			fmt.Fprintf(os.Stderr, "pi sandbox: warning: %s; not forwarding ambient provider credentials (set pi.provider or pi.env explicitly)\n", reason)
 		}
 	}
+
+	// A resolved pi.api_key_helper/api_key_env key is NOT forwarded here: it
+	// travels on the command line (--api-key) so it outranks any stored
+	// auth.json credential, and so an ambient host key cannot shadow it.
+	for _, name := range credentialVars {
+		if _, set := overrides[name]; set {
+			continue
+		}
+		if val := os.Getenv(name); val != "" {
+			overrides[name] = val
+		}
+	}
+
+	// Sandbox proxy mode is rejected for runner: pi (see config.ValidatePi):
+	// Pi has no ANTHROPIC_BASE_URL-style override, so traffic would bypass the
+	// proxy. proxyURL is accepted for interface symmetry only.
+	_ = proxyURL
 
 	// Git/GitHub credentials for submit, follow-up, and monitor phases.
 	gitVars := []string{
@@ -199,21 +226,42 @@ func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string) []string 
 		"GIT_COMMITTER_EMAIL",
 	}
 	for _, key := range gitVars {
+		if _, set := overrides[key]; set {
+			continue
+		}
 		if val := os.Getenv(key); val != "" {
-			env = append(env, key+"="+val)
+			overrides[key] = val
 		}
 	}
 
 	// If no GH_TOKEN is set, try to extract from gh CLI keyring.
-	if os.Getenv("GH_TOKEN") == "" && os.Getenv("GITHUB_TOKEN") == "" {
-		if token, err := exec.Command("gh", "auth", "token").Output(); err == nil {
-			if tok := strings.TrimSpace(string(token)); tok != "" {
-				env = append(env, "GH_TOKEN="+tok)
+	if _, set := overrides["GH_TOKEN"]; !set {
+		if _, set := overrides["GITHUB_TOKEN"]; !set {
+			if token, err := exec.Command("gh", "auth", "token").Output(); err == nil {
+				if tok := strings.TrimSpace(string(token)); tok != "" {
+					overrides["GH_TOKEN"] = tok
+				}
 			}
 		}
 	}
 
-	return env
+	return envMapToSlice(overrides)
+}
+
+// envMapToSlice renders an environment map as sorted KEY=VALUE entries so the
+// sandboxed process sees exactly one value per variable.
+func envMapToSlice(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+
+	entries := make([]string, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, key+"="+env[key])
+	}
+	return entries
 }
 
 // mapPiParseError wraps Pi errors into runner error types.

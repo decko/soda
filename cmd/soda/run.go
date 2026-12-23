@@ -130,6 +130,13 @@ func runPipeline(cfg *config.Config, opts pipelineOpts) error {
 		return err
 	}
 
+	// Pi's provider/model/credential block is validated up front: a
+	// misconfiguration here would otherwise surface only when the first phase
+	// spawns the agent.
+	if err := cfg.ValidatePi(); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
@@ -317,8 +324,11 @@ func runPipeline(cfg *config.Config, opts pipelineOpts) error {
 			defer sbRunner.Close()
 			r = sbRunner
 		} else if usePi {
-			piBinary := cfg.Pi.Binary
-			piAdapter, adapterErr := sandbox.NewPiAdapter(piBinary)
+			piSettings, piErr := buildPiRunnerSettings(cfg)
+			if piErr != nil {
+				return fmt.Errorf("run: %w", piErr)
+			}
+			piAdapter, adapterErr := sandbox.NewPiAdapter(piSettings)
 			if adapterErr != nil {
 				return fmt.Errorf("run: create pi adapter: %w", adapterErr)
 			}
@@ -347,11 +357,11 @@ func runPipeline(cfg *config.Config, opts pipelineOpts) error {
 		}
 		r = ocRunner
 	} else if usePi {
-		piModel := cfg.Pi.Model
-		if piModel == "" {
-			piModel = cfg.Model
+		piSettings, piErr := buildPiRunnerSettings(cfg)
+		if piErr != nil {
+			return fmt.Errorf("run: %w", piErr)
 		}
-		piRunner, piErr := runner.NewPiRunner(cfg.Pi.Binary, piModel, workDir)
+		piRunner, piErr := runner.NewPiRunner(piSettings)
 		if piErr != nil {
 			return fmt.Errorf("run: create pi runner: %w", piErr)
 		}

@@ -120,10 +120,15 @@ including pipeline selection.
 
 | Prerequisite | Why | Install |
 |---|---|---|
-| Claude Code CLI | AI agent backend (paid subscription required) | [claude.ai/code](https://claude.ai/code) |
+| Claude Code CLI | Default AI agent backend (paid subscription required) | [claude.ai/code](https://claude.ai/code) |
+| Pi CLI | Optional agent backend — `runner: pi` (any of Pi's 15+ providers) | [pi.dev](https://pi.dev) |
 | `gh` CLI | GitHub integration | [cli.github.com](https://cli.github.com) |
 | Git 2.9+ | Worktree support | [git-scm.com](https://git-scm.com) |
 | Go 1.25+ | For `go install` (or use a binary release) | [go.dev](https://go.dev) |
+
+Only the agent you select with `runner:` is required. With `runner: pi`,
+configure the provider and credentials in the `pi:` block — see
+[docs/configuration.md](docs/configuration.md#pi).
 
 ## Installation
 

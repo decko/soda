@@ -44,6 +44,17 @@ model: claude-opus-4-6
 # Runner backend — "claude" (default), "pi", or "opencode"
 # runner: opencode
 
+# Pi agent settings (uncomment to use Pi as the runner backend)
+# runner: pi
+# pi:
+#   binary: pi                     # path to pi; empty = exec.LookPath("pi")
+#   provider: anthropic            # pi --provider; restricts --model lookup
+#   model: claude-sonnet-4-6       # pi --model; accepts "provider/id"
+#   agent_dir: ~/.pi/agent         # pi --agent-dir (auth.json + models.json)
+#   api_key_env: ANTHROPIC_API_KEY # env var in soda's environment holding the key
+#   # api_key_helper: ~/.local/bin/get-pi-key   # executable that prints the key
+#   env: {}                        # extra environment for the pi process
+
 # Opencode agent settings (uncomment to use opencode as the runner backend)
 # opencode:
 #   binary: opencode           # path to opencode binary; empty = exec.LookPath("opencode")

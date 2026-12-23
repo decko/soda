@@ -118,6 +118,111 @@ Global default model used for all phases. Individual phases can override this wi
 
 ---
 
+### Runner backend
+
+```yaml
+runner: string   # "claude" (default), "pi", or "opencode"
+```
+
+`claude` drives the Claude Code CLI, `pi` drives the Pi coding agent
+(`earendil-works/pi`), and `opencode` drives Opencode. Each backend has its own
+optional config block. `soda doctor` checks that the selected binary exists and
+that it can authenticate.
+
+#### Pi
+
+```yaml
+runner: pi
+pi:
+  binary: string           # path to pi; empty = exec.LookPath("pi")
+  provider: string         # pi --provider; restricts --model lookup
+  model: string            # pi --model; accepts "provider/id"; empty = top-level model
+  agent_dir: string        # pi --agent-dir; directory holding auth.json and models.json
+  api_key_env: string      # env var in soda's environment holding the provider API key
+  api_key_helper: string   # executable that prints the API key to stdout
+  env:                     # extra environment variables for the pi process
+    PI_TELEMETRY_DISABLED: "1"
+```
+
+Pi is multi-provider: `provider` selects which provider `--model` is resolved
+against (it requires a model). Credentials are resolved in this order:
+
+1. **`api_key_helper`** — soda executes the helper once per run and hands the
+   key to Pi. Useful for keychain/vault integration; the secret never lands in
+   `soda.yaml` or phase logs.
+2. **`api_key_env`** — soda reads the named variable from its own environment.
+3. **Ambient** — when neither is set, Pi resolves credentials itself:
+   `auth.json` in `agent_dir` (from `pi auth login`), the provider's own
+   environment variable (e.g. `ANTHROPIC_API_KEY`, `OPENROUTER_API_KEY`), or an
+   OAuth subscription.
+
+`api_key_helper` and `api_key_env` are mutually exclusive. A resolved key is
+passed to Pi with `--api-key`, Pi's non-persistent runtime override. That
+matters: Pi otherwise prefers the credential stored by `pi auth login` over
+provider environment variables, so an environment-only handoff would let a
+stale login silently win. With `--api-key` the key you configure is the key Pi
+uses. The trade-off is that the key appears in the process's argument list on
+this host for the duration of a phase.
+
+When a credential for the same provider is also saved in `agent_dir/auth.json`
+(from `pi auth login`), `soda validate` and `soda doctor` call out that the
+configured key overrides it, so the precedence is never silent. Unset
+`api_key_helper`/`api_key_env` to use the saved login instead; `pi auth logout
+<provider>` removes it (`pi --agent-dir <dir> auth logout <provider>` for a
+custom `agent_dir`).
+
+When no key is configured, the sandbox forwards the ambient credential variables
+for the selected `pi.provider` (or the model's `provider/id` prefix). If no
+known provider can be determined, it forwards none and warns; use `pi.env` as
+the explicit escape hatch for custom providers. When a key is configured, no
+ambient provider credentials are forwarded and a per-phase model override cannot
+switch to a different provider while that key is bound.
+
+`agent_dir` selects a specific Pi configuration directory. This is how you use
+a custom `models.json` (self-hosted or proxy endpoints) or a dedicated set of
+logged-in subscriptions. It is also passed explicitly when the sandbox is
+enabled, because the sandbox otherwise replaces `HOME`. When no configured key
+is present and `agent_dir` is unset, the sandbox uses `~/.pi/agent` if it
+exists; a configured key does not auto-mount the ambient credential store.
+
+`pi` cannot be combined with `sandbox.proxy.enabled`: Pi has no base-URL
+environment override, so proxied traffic would bypass the proxy. Point the
+provider at your proxy in `agent_dir/models.json` instead, or use the claude or
+opencode runner. Setting proxy variables in `pi.env` is not a substitute for
+`sandbox.proxy`.
+
+```yaml
+# Subscription login already stored by `pi auth login`
+runner: pi
+pi:
+  provider: anthropic
+  model: claude-sonnet-4-6
+
+# Self-hosted OpenAI-compatible endpoint with a vault-managed key
+runner: pi
+pi:
+  provider: openai
+  model: my-local-model
+  agent_dir: ~/.pi/agent
+  api_key_helper: ~/.local/bin/get-pi-key
+```
+
+SODA runs Pi with `--mode json --no-session --no-context-files --no-skills
+--no-extensions --no-mcp`: phase prompts and tool scoping come from `phases.yaml`,
+not from the project's `AGENTS.md`, installed Pi skills, extensions, or MCP
+servers. Pi does not support per-command tool scoping: `Bash(git:*)`,
+`Bash(gh:*)`, and similar declarations map to unrestricted `bash`, and soda
+warns on stderr when that happens. Prompts are passed as one positional
+argument; prompts over 128 KiB are rejected before launch. Pi has no
+`--json-schema`; the phase schema is appended to the system prompt and the final
+assistant JSON object is validated against it.
+
+Use `runner: opencode` or `runner: claude` if a phase needs MCP servers — SODA
+does not configure MCP servers for Pi. (Pi itself supports MCP via `pi mcp`;
+`soda` passes `--no-mcp` so a user's own servers cannot leak into phase runs.)
+
+---
+
 ### Sandbox
 
 The sandbox requires CGO — builds with `CGO_ENABLED=0` use a stub that returns an error at runtime.

@@ -7,6 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Pi provider and credential configuration** — the `pi` runner now drives the
+  real Pi CLI (`earendil-works/pi`) instead of a Claude-shaped command line, and
+  the `pi:` block in `soda.yaml` exposes the full provider/credential surface:
+  `provider` (`--provider`), `model` (`--model`, `provider/id` accepted),
+  `agent_dir` (`--agent-dir`, for `auth.json` and custom `models.json`),
+  `api_key_env` (key read from soda's environment), `api_key_helper`
+  (executable that prints the key), and `env` (extra environment for the Pi
+  process). A resolved key is passed with Pi's `--api-key` runtime override so
+  it outranks a credential stored by `pi auth login`.
+- **`soda doctor` pi-auth check** — verifies the configured credential source
+  (helper executable, environment variable, or `pi auth check --provider …`
+  for ambient logins) when `runner: pi`.
+- **`soda validate` pi stage** — reports provider/model pairing, credential
+  source configuration, and `agent_dir` reachability before a run starts.
+
+### Changed
+
+- **Pi runner invocation** — phases now run as `pi --mode json --no-session
+  --no-context-files --no-skills --no-extensions --no-mcp`, with the system
+  prompt passed via `--system-prompt <file>` and tools via `--tools`. The phase
+  output schema is appended to the system prompt (Pi has no `--json-schema`) and
+  the final assistant JSON is validated against it.
+- **Pi JSONL parser** — rewritten for Pi's documented event stream
+  (`message_start`/`message_update`/`message_end`/`turn_end`/`agent_settled`),
+  with cost and cache-token totals from `message.usage.cost.total`.
+- **Missing Pi credentials now fail fast** with an actionable message instead
+  of being retried as a transient error.
+
+### Fixed
+
+- **Second Pi review follow-ups** — sandbox credential forwarding now fails
+  closed (no all-provider fallback; ambient keys are skipped when a configured
+  key is present) and the default agent dir is not auto-mounted when a key is
+  configured; per-phase model overrides cannot switch providers with a bound
+  key; scanner failures cancel/drain the child and oversized lines are
+  non-retryable; the stream classifier recognizes fatal config strings; the
+  `@` prompt size check accounts for its leading newline; widening warnings
+  ignore dropped tools; the standalone system-prompt temp file stays outside
+  the worktree.
+- **Pi review follow-ups** — fatal stream credential errors stay fatal and
+  outrank transient/semantic classifications; prompts over the 128 KiB
+  per-argument limit fail before launch; parameterized tool scopes warn when
+  mapped to unrestricted tools; the sandbox forwards only the selected
+  provider's ambient credentials and pins `HOME`/`TMPDIR`/`PATH`; helper checks
+  require regular executable files; `soda doctor` marks the Pi binary required
+  when `runner: pi` and surfaces `ValidatePi` errors.
+- **Pi credential override visibility** — `soda validate` and `soda doctor` flag
+  when a key configured in `soda.yaml` takes precedence over a credential saved
+  by `pi auth login` for the same provider, naming the `auth.json` path and
+  how to remove the saved login.
+- **Pi tool mapping** — canonical tools map to Pi's built-in names
+  (`Read`→`read`, `Glob`→`find`, `Bash(git:*)`→`bash`); tools with no Pi
+  equivalent are dropped with a warning instead of producing invalid flags.
+- **Sandboxed Pi runs** — the sandbox adapter shares the standalone runner's
+  argument builder, writes the system prompt into the sandbox temp directory,
+  and passes the host `agent_dir` explicitly because the sandbox rewrites
+  `HOME`.
+- **Sandbox credential forwarding** — ambient provider keys (`OPENAI_API_KEY`,
+  `OPENROUTER_API_KEY`, …) are forwarded for every provider Pi knows, `pi.env`
+  wins over ambient values, and each variable appears exactly once.
+- **`sandbox.proxy` with `runner: pi` is rejected** with an actionable error:
+  Pi ignores base-URL environment overrides, so proxied traffic would bypass
+  the proxy's budget and logging controls.
+- **Large stream lines** — the JSONL reader accepts multi-megabyte lines
+  (tool-call arguments and `agent_end` embed whole files) and reports a
+  truncated stream as a parse/transient failure instead of an uncategorized one.
+- **Pi error classification** — missing credentials, unknown providers, and
+  "No models available" fail fast using Pi's real stderr strings; provider
+  failures reported on a failed assistant turn (429/529) stay retryable.
+- **Prompts starting with `@`** are no longer interpreted by Pi as file
+  arguments.
+- **Budget enforcement** samples the in-flight message cost, so a long
+  tool-heavy turn cannot overshoot the phase budget before cancellation.
+
 ## [0.8.0] — "Many Hands" - 2026-07-01
 
 ### Added

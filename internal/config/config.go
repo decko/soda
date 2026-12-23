@@ -45,9 +45,19 @@ type Config struct {
 }
 
 // PiConfig holds Pi coding agent settings.
+//
+// Pi is multi-provider: Provider selects which provider --model is resolved
+// against, and credentials come from one of three sources (highest priority
+// first): APIKeyHelper, APIKeyEnv, or Pi's own resolution (AgentDir auth.json,
+// provider environment variables, or an OAuth login).
 type PiConfig struct {
-	Binary string `yaml:"binary,omitempty"` // path to pi binary; empty = exec.LookPath("pi")
-	Model  string `yaml:"model,omitempty"`  // model override for Pi; empty = use top-level Model
+	Binary       string            `yaml:"binary,omitempty"`         // path to pi binary; empty = exec.LookPath("pi")
+	Provider     string            `yaml:"provider,omitempty"`       // pi --provider; restricts --model lookup
+	Model        string            `yaml:"model,omitempty"`          // model override for Pi; empty = use top-level Model
+	AgentDir     string            `yaml:"agent_dir,omitempty"`      // pi --agent-dir; directory holding auth.json and models.json
+	APIKeyEnv    string            `yaml:"api_key_env,omitempty"`    // env var in soda's environment holding the provider API key
+	APIKeyHelper string            `yaml:"api_key_helper,omitempty"` // executable that prints the API key to stdout
+	Env          map[string]string `yaml:"env,omitempty"`            // extra environment variables for the pi process
 }
 
 // OpencodeConfig holds Opencode agent settings.
@@ -314,6 +324,9 @@ func Load(path string) (*Config, error) {
 
 	// Expand ~ prefix in paths that users commonly set to home-relative values.
 	cfg.Auth.ApiKeyHelper = expandHome(cfg.Auth.ApiKeyHelper)
+	cfg.Pi.Binary = expandHome(cfg.Pi.Binary)
+	cfg.Pi.AgentDir = expandHome(cfg.Pi.AgentDir)
+	cfg.Pi.APIKeyHelper = expandHome(cfg.Pi.APIKeyHelper)
 
 	// Enforce hard limit on convention_checklist to prevent prompt bloat.
 	if len(cfg.ConventionChecklist) > maxConventionChecklistBytes {
@@ -336,6 +349,43 @@ func expandHome(path string) string {
 		}
 	}
 	return path
+}
+
+// EffectivePiModel returns the model Pi should run with: pi.model when set,
+// otherwise the top-level model.
+func (c *Config) EffectivePiModel() string {
+	if c.Pi.Model != "" {
+		return c.Pi.Model
+	}
+	return c.Model
+}
+
+// ValidatePi checks the pi block for internal consistency. It returns nil
+// unless runner is "pi", so a leftover pi block cannot break other runners.
+//
+// Structural rules enforced here; reachability of binaries and credentials is
+// checked by `soda validate` and `soda doctor`.
+func (c *Config) ValidatePi() error {
+	if c.Runner != "pi" {
+		return nil
+	}
+
+	if c.Pi.APIKeyHelper != "" && c.Pi.APIKeyEnv != "" {
+		return fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
+	}
+	if c.Pi.Provider != "" && c.EffectivePiModel() == "" {
+		return fmt.Errorf("pi: provider %q requires a model; set pi.model or the top-level model", c.Pi.Provider)
+	}
+	if (c.Pi.APIKeyHelper != "" || c.Pi.APIKeyEnv != "") && c.EffectivePiModel() == "" {
+		return fmt.Errorf("pi: api_key_helper/api_key_env requires a model; set pi.model or the top-level model")
+	}
+	// Pi has no base-URL override for built-in providers (only models.json),
+	// so the sandbox proxy cannot intercept its traffic. Fail closed instead
+	// of letting requests bypass the proxy's budget and logging controls.
+	if c.Sandbox.Enabled && c.Sandbox.Proxy.Enabled {
+		return fmt.Errorf("pi: sandbox.proxy is not supported with runner: pi (Pi ignores base-URL environment overrides); disable sandbox.proxy, point the provider at your proxy in agent_dir/models.json, or use the claude/opencode runner")
+	}
+	return nil
 }
 
 // DefaultPath returns the default config file path: ~/.config/soda/soda.yaml.
