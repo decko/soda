@@ -279,6 +279,9 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 	if len(dropped) > 0 {
 		fmt.Fprintf(os.Stderr, "pi runner: warning: no Pi equivalent for tools %v; omitting\n", dropped)
 	}
+	if widened := PiWidenedTools(opts.AllowedTools); len(widened) > 0 {
+		fmt.Fprintf(os.Stderr, "pi runner: warning: Pi cannot enforce argument scopes; mapping %v to unrestricted tools\n", widened)
+	}
 
 	// A resolved key goes through Pi's runtime override: it outranks both the
 	// stored auth.json credential and provider environment variables, which is
@@ -300,6 +303,33 @@ func BuildPiArgs(opts RunOpts, settings PiSettings, systemPromptPath string) []s
 	}
 
 	return args
+}
+
+// piMaxPromptBytes is the Linux MAX_ARG_STRLEN limit (32 pages) minus the
+// trailing NUL. Prompts are passed as one positional argument; larger prompts
+// must fail before launch with an actionable error, not a raw exec E2BIG.
+const piMaxPromptBytes = 128*1024 - 1
+
+// ValidatePiPrompt rejects user prompts that cannot fit in a single argv
+// element on this platform family.
+func ValidatePiPrompt(prompt string) error {
+	if len(prompt) > piMaxPromptBytes {
+		return fmt.Errorf("pi: user prompt is %d bytes, exceeding the %d-byte per-argument OS limit; shorten the prompt or use the claude/opencode runner", len(prompt), piMaxPromptBytes)
+	}
+	return nil
+}
+
+// PiWidenedTools returns parameterized tool declarations (e.g. "Bash(git:*)")
+// whose scope qualifier Pi cannot enforce: they map to the unrestricted base
+// tool. Callers warn so the operator knows the phase boundary was widened.
+func PiWidenedTools(tools []string) []string {
+	var widened []string
+	for _, tool := range tools {
+		if strings.Contains(tool, "(") && MapPiToolName(tool) != "" {
+			widened = append(widened, tool)
+		}
+	}
+	return widened
 }
 
 // PiTools maps SODA's canonical tool names to Pi's built-in tool names. It

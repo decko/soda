@@ -39,6 +39,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pi review follow-ups** — fatal stream credential errors stay fatal and
+  outrank transient/semantic classifications; prompts over the 128 KiB
+  per-argument limit fail before launch; parameterized tool scopes warn when
+  mapped to unrestricted tools; the sandbox forwards only the selected
+  provider's ambient credentials and pins `HOME`/`TMPDIR`/`PATH`; helper checks
+  require regular executable files; `soda doctor` marks the Pi binary required
+  when `runner: pi` and surfaces `ValidatePi` errors.
 - **Pi credential override visibility** — `soda validate` and `soda doctor` flag
   when a key configured in `soda.yaml` takes precedence over a credential saved
   by `pi auth login` for the same provider, naming the `auth.json` path and

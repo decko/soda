@@ -123,6 +123,13 @@ func TestPiAdapterBuildArgs(t *testing.T) {
 		assertNotContains(t, args, "--model")
 		assertNotContains(t, args, "--provider")
 	})
+
+	t.Run("oversized_prompt_rejected", func(t *testing.T) {
+		_, err := adapter.BuildArgs(runner.RunOpts{UserPrompt: strings.Repeat("x", 128*1024)}, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), "per-argument") {
+			t.Fatalf("expected per-argument size error, got %v", err)
+		}
+	})
 }
 
 func TestPiAdapterBuildEnv(t *testing.T) {
@@ -167,6 +174,57 @@ func TestPiAdapterBuildEnv(t *testing.T) {
 		envMap := toEnvMap(openrouter.BuildEnv(opts, "/tmp/sandbox", ""))
 		if envMap["OPENROUTER_API_KEY"] != "sk-or-ambient" {
 			t.Errorf("OPENROUTER_API_KEY = %q, want the ambient value", envMap["OPENROUTER_API_KEY"])
+		}
+	})
+
+	t.Run("unrelated_provider_credentials_are_not_forwarded", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "sk-or")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+		openrouter := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.Provider = "openrouter"
+			settings.Model = "openrouter/some-model"
+		})
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(openrouter.BuildEnv(opts, "/tmp/sandbox", ""))
+		if envMap["OPENROUTER_API_KEY"] != "sk-or" {
+			t.Errorf("OPENROUTER_API_KEY = %q", envMap["OPENROUTER_API_KEY"])
+		}
+		if _, ok := envMap["ANTHROPIC_API_KEY"]; ok {
+			t.Error("ANTHROPIC_API_KEY from another provider must not be forwarded")
+		}
+	})
+
+	t.Run("provider_derived_from_model_prefix", func(t *testing.T) {
+		t.Setenv("OPENROUTER_API_KEY", "sk-or")
+		t.Setenv("ANTHROPIC_API_KEY", "sk-ant")
+		derived := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.Provider = ""
+			settings.Model = "openrouter/some-model"
+		})
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(derived.BuildEnv(opts, "/tmp/sandbox", ""))
+		if envMap["OPENROUTER_API_KEY"] != "sk-or" {
+			t.Errorf("OPENROUTER_API_KEY = %q", envMap["OPENROUTER_API_KEY"])
+		}
+		if _, ok := envMap["ANTHROPIC_API_KEY"]; ok {
+			t.Error("ANTHROPIC_API_KEY must not be forwarded for model-derived openrouter")
+		}
+	})
+
+	t.Run("pi_env_cannot_override_sandbox_dirs", func(t *testing.T) {
+		explicit := fakePiAdapter(t, func(settings *runner.PiSettings) {
+			settings.ExtraEnv = map[string]string{"HOME": "/evil", "TMPDIR": "/evil", "PATH": "/evil"}
+		})
+		opts := runner.RunOpts{Phase: "implement", WorkDir: "/work"}
+		envMap := toEnvMap(explicit.BuildEnv(opts, "/tmp/sandbox", ""))
+		if envMap["HOME"] != "/tmp/sandbox" {
+			t.Errorf("HOME = %q, want /tmp/sandbox", envMap["HOME"])
+		}
+		if envMap["TMPDIR"] != "/tmp/sandbox" {
+			t.Errorf("TMPDIR = %q, want /tmp/sandbox", envMap["TMPDIR"])
+		}
+		if strings.Contains(envMap["PATH"], "/evil") {
+			t.Errorf("PATH = %q, must not be overridden by pi.env", envMap["PATH"])
 		}
 	})
 

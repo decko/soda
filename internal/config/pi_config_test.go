@@ -82,6 +82,14 @@ func TestValidatePi(t *testing.T) {
 		}
 	})
 
+	t.Run("key_without_model_is_an_error", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Pi: PiConfig{APIKeyEnv: "KEY"}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "requires a model") {
+			t.Fatalf("expected resolved-key-requires-model error, got %v", err)
+		}
+	})
+
 	t.Run("sandbox_proxy_is_rejected", func(t *testing.T) {
 		cfg := &Config{
 			Runner:  "pi",

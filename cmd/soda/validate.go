@@ -636,8 +636,8 @@ func validatePiConfig(
 		info, err := stat(cfg.Pi.APIKeyHelper)
 		if err != nil {
 			result.addError("pi: api_key_helper %s is not accessible: %v", cfg.Pi.APIKeyHelper, err)
-		} else if info.Mode()&0o111 == 0 {
-			result.addError("pi: api_key_helper %s is not executable (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
+		} else if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
+			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
 		} else {
 			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
 			configuredKey = true
@@ -658,7 +658,11 @@ func validatePiConfig(
 	// override is never silent.
 	if configuredKey && cfg.Pi.Provider != "" {
 		if credType, authPath := runner.PiStoredCredential(cfg.Pi.AgentDir, cfg.Pi.Provider); credType != "" {
-			result.addWarning("pi: a saved %s credential for provider %s exists in %s — the key configured in soda.yaml overrides it (remove it with: pi auth logout %s)", credType, cfg.Pi.Provider, authPath, cfg.Pi.Provider)
+			logout := fmt.Sprintf("pi auth logout %s", cfg.Pi.Provider)
+			if cfg.Pi.AgentDir != "" {
+				logout = fmt.Sprintf("pi --agent-dir %s auth logout %s", cfg.Pi.AgentDir, cfg.Pi.Provider)
+			}
+			result.addWarning("pi: a saved %s credential for provider %s exists in %s — the key configured in soda.yaml overrides it (unset pi.api_key_env/pi.api_key_helper to use the saved login, or remove it with: %s)", credType, cfg.Pi.Provider, authPath, logout)
 		}
 	}
 

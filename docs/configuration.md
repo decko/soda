@@ -141,7 +141,7 @@ pi:
   api_key_env: string      # env var in soda's environment holding the provider API key
   api_key_helper: string   # executable that prints the API key to stdout
   env:                     # extra environment variables for the pi process
-    HTTPS_PROXY: "http://proxy:3128"
+    PI_TELEMETRY_DISABLED: "1"
 ```
 
 Pi is multi-provider: `provider` selects which provider `--model` is resolved
@@ -166,12 +166,15 @@ this host for the duration of a phase.
 
 When a credential for the same provider is also saved in `agent_dir/auth.json`
 (from `pi auth login`), `soda validate` and `soda doctor` call out that the
-configured key overrides it, so the precedence is never silent. Remove the
-saved login with `pi auth logout <provider>` if you want Pi to use it instead.
+configured key overrides it, so the precedence is never silent. Unset
+`api_key_helper`/`api_key_env` to use the saved login instead; `pi auth logout
+<provider>` removes it (`pi --agent-dir <dir> auth logout <provider>` for a
+custom `agent_dir`).
 
-When no key is configured, the sandbox still forwards the ambient credential
-variables Pi reads for every provider it knows about, so `provider: openai`
-works with `OPENAI_API_KEY` exported.
+When no key is configured, the sandbox forwards the ambient credential variables
+for the selected `pi.provider` (or the model's `provider/id` prefix). If no
+known provider is selected, it falls back to all ambient Pi credential variables
+and warns. `pi.env` remains the explicit escape hatch for custom providers.
 
 `agent_dir` selects a specific Pi configuration directory. This is how you use
 a custom `models.json` (self-hosted or proxy endpoints) or a dedicated set of
@@ -181,7 +184,8 @@ enabled, because the sandbox otherwise replaces `HOME`.
 `pi` cannot be combined with `sandbox.proxy.enabled`: Pi has no base-URL
 environment override, so proxied traffic would bypass the proxy. Point the
 provider at your proxy in `agent_dir/models.json` instead, or use the claude or
-opencode runner.
+opencode runner. Setting proxy variables in `pi.env` is not a substitute for
+`sandbox.proxy`.
 
 ```yaml
 # Subscription login already stored by `pi auth login`
@@ -202,8 +206,12 @@ pi:
 SODA runs Pi with `--mode json --no-session --no-context-files --no-skills
 --no-extensions --no-mcp`: phase prompts and tool scoping come from `phases.yaml`,
 not from the project's `AGENTS.md`, installed Pi skills, extensions, or MCP
-servers. Pi has no `--json-schema`; the phase schema is appended to the system
-prompt and the final assistant JSON object is validated against it.
+servers. Pi does not support per-command tool scoping: `Bash(git:*)`,
+`Bash(gh:*)`, and similar declarations map to unrestricted `bash`, and soda
+warns on stderr when that happens. Prompts are passed as one positional
+argument; prompts over 128 KiB are rejected before launch. Pi has no
+`--json-schema`; the phase schema is appended to the system prompt and the final
+assistant JSON object is validated against it.
 
 Use `runner: opencode` or `runner: claude` if a phase needs MCP servers — SODA
 does not configure MCP servers for Pi. (Pi itself supports MCP via `pi mcp`;

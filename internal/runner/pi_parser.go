@@ -196,8 +196,11 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 				lastErr = preferPiError(lastErr, &SemanticError{Message: "pi: run aborted"})
 			default:
 				// A completed assistant turn supersedes earlier transient
-				// failures: Pi retries provider errors internally.
-				lastErr = nil
+				// failures: Pi retries provider errors internally. Never
+				// clear a fatal credential/config error.
+				if !piIsFatal(lastErr) {
+					lastErr = nil
+				}
 			}
 
 		case "turn_end":
@@ -209,10 +212,7 @@ func ParsePiStream(data []byte, onChunk func(string)) (*PiStreamResult, error) {
 				if message == "" {
 					message = "provider retry failed"
 				}
-				lastErr = &TransientError{
-					Reason: classifyPiError(message),
-					Err:    fmt.Errorf("pi: %s", message),
-				}
+				lastErr = preferPiError(lastErr, piErrorFromMessage(message))
 			}
 
 		case "agent_settled":
@@ -312,16 +312,29 @@ func piAuthError(message string) bool {
 	return false
 }
 
+// piFatalError is a non-retryable credential or configuration failure. It is
+// deliberately not a TransientError, ParseError or SemanticError: the pipeline
+// treats it as uncategorized and fails fast without rewriting the prompt.
+type piFatalError struct {
+	message string
+}
+
+func (e *piFatalError) Error() string { return e.message }
+
+func piIsFatal(err error) bool {
+	var fe *piFatalError
+	return errors.As(err, &fe)
+}
+
 // piErrorFromMessage classifies a Pi error string. Recognised infrastructure
-// failures stay retryable; authentication failures surface as a plain error so
-// the pipeline fails fast with the credential problem; everything else is a
-// semantic failure the pipeline can feed back to the model.
+// failures stay retryable; authentication failures are fatal (never retried);
+// everything else is a semantic failure the pipeline can feed back to the model.
 func piErrorFromMessage(message string) error {
 	if message == "" {
 		message = "unspecified agent error"
 	}
 	if piAuthError(message) {
-		return fmt.Errorf("pi: provider rejected the credential: %s (check pi.api_key_helper/api_key_env, or run: pi auth login <provider>)", message)
+		return &piFatalError{message: fmt.Sprintf("pi: provider rejected the credential: %s (check pi.api_key_helper/api_key_env, or run: pi auth login <provider>)", message)}
 	}
 	if reason := classifyPiError(message); reason != "unknown" {
 		return &TransientError{Reason: reason, Err: fmt.Errorf("pi: %s", message)}
@@ -329,13 +342,23 @@ func piErrorFromMessage(message string) error {
 	return &SemanticError{Message: "pi: " + message}
 }
 
-// preferPiError keeps a transient classification when a later semantic or
-// parse error describes the same failure. Pi's retry loop can emit both for one
-// fault (auto_retry_end{success:false} followed by a message_end with
-// stopReason "error"), and the transient category is the one that schedules a
-// retry instead of a prompt rewrite.
+// preferPiError keeps a fatal classification over everything else, and a
+// transient classification when a later semantic or parse error describes the
+// same failure. Pi's retry loop can emit both for one fault
+// (auto_retry_end{success:false} followed by a message_end with stopReason
+// "error"), and the transient category is the one that schedules a retry
+// instead of a prompt rewrite.
 func preferPiError(current, next error) error {
-	if current == nil || next == nil {
+	if current == nil {
+		return next
+	}
+	if next == nil {
+		return current
+	}
+	if piIsFatal(current) {
+		return current
+	}
+	if piIsFatal(next) {
 		return next
 	}
 	var currentTransient *TransientError

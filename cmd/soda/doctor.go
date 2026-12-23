@@ -946,6 +946,7 @@ func checkPi(env *doctorEnv) checkResult {
 	if env.ParsedConfig != nil && env.ParsedConfig.Pi.Binary != "" {
 		binary = env.ParsedConfig.Pi.Binary
 	}
+	required := env.ParsedConfig != nil && env.ParsedConfig.Runner == "pi"
 
 	path, err := env.LookPath(binary)
 	if err != nil {
@@ -954,11 +955,15 @@ func checkPi(env *doctorEnv) checkResult {
 		if hint == "" {
 			hint = "install Pi: https://pi.dev"
 		}
+		detail := fmt.Sprintf("%s not found in PATH (optional)", binary)
+		if required {
+			detail = fmt.Sprintf("%s not found in PATH", binary)
+		}
 		return checkResult{
 			name:     "pi",
 			passed:   false,
-			required: false,
-			detail:   fmt.Sprintf("%s not found in PATH (optional)", binary),
+			required: required,
+			detail:   detail,
 			fix:      hint,
 		}
 	}
@@ -973,7 +978,7 @@ func checkPi(env *doctorEnv) checkResult {
 	return checkResult{
 		name:     "pi",
 		passed:   true,
-		required: false,
+		required: required,
 		detail:   detail,
 	}
 }
@@ -1013,12 +1018,12 @@ func checkPiAuth(env *doctorEnv) checkResult {
 				fix:      "point pi.api_key_helper at an executable that prints the API key",
 			}
 		}
-		if info.Mode()&0o111 == 0 {
+		if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not executable", cfg.Pi.APIKeyHelper),
+				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", cfg.Pi.APIKeyHelper),
 				fix:      fmt.Sprintf("chmod +x %s", cfg.Pi.APIKeyHelper),
 			}
 		}
@@ -1282,6 +1287,15 @@ func checkConfigValid(env *doctorEnv) checkResult {
 		}
 	}
 	env.ParsedConfig = cfg
+	if err := cfg.ValidatePi(); err != nil {
+		return checkResult{
+			name:     "config-valid",
+			passed:   false,
+			required: true,
+			detail:   fmt.Sprintf("%s: %v", loc.path, err),
+			fix:      "fix the pi block in " + loc.path,
+		}
+	}
 	return checkResult{
 		name:     "config-valid",
 		passed:   true,

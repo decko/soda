@@ -64,6 +64,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			return nil, fmt.Errorf("pi runner: output schema is not valid JSON")
 		}
 	}
+	if err := ValidatePiPrompt(opts.UserPrompt); err != nil {
+		return nil, err
+	}
 
 	// Pi has no --json-schema flag: write the phase prompt (plus the output
 	// schema contract) to a file and hand its path to --system-prompt.
@@ -78,10 +81,10 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 		systemPromptPath = path
 	}
 
-	// Pi has no MCP support; emit a warning so the operator knows the
-	// declaration has no effect.
+	// SODA runs Pi with --no-mcp; warn when a phase declares MCP servers so
+	// the operator knows the declaration has no effect.
 	if len(opts.MCPServers) > 0 {
-		fmt.Fprintf(os.Stderr, "pi runner: warning: MCP servers are declared but Pi does not support them; ignoring. Use the opencode or claude runner for MCP.\n")
+		fmt.Fprintf(os.Stderr, "pi runner: warning: MCP servers are declared but SODA runs Pi with --no-mcp; ignoring. Use the opencode or claude runner for MCP.\n")
 	}
 
 	args := BuildPiArgs(opts, r.settings, systemPromptPath)

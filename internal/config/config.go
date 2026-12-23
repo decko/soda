@@ -376,6 +376,9 @@ func (c *Config) ValidatePi() error {
 	if c.Pi.Provider != "" && c.EffectivePiModel() == "" {
 		return fmt.Errorf("pi: provider %q requires a model; set pi.model or the top-level model", c.Pi.Provider)
 	}
+	if (c.Pi.APIKeyHelper != "" || c.Pi.APIKeyEnv != "") && c.EffectivePiModel() == "" {
+		return fmt.Errorf("pi: api_key_helper/api_key_env requires a model; set pi.model or the top-level model")
+	}
 	// Pi has no base-URL override for built-in providers (only models.json),
 	// so the sandbox proxy cannot intercept its traffic. Fail closed instead
 	// of letting requests bypass the proxy's budget and logging controls.

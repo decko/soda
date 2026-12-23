@@ -68,6 +68,9 @@ func (a *PiAdapter) Binary() string {
 // sandbox write path) keeps it readable inside the Landlock profile regardless
 // of where WorkDir lives.
 func (a *PiAdapter) BuildArgs(opts runner.RunOpts, tmpDir string) ([]string, error) {
+	if err := runner.ValidatePiPrompt(opts.UserPrompt); err != nil {
+		return nil, err
+	}
 	var systemPromptPath string
 	if opts.SystemPrompt != "" || opts.OutputSchema != "" {
 		promptPath := filepath.Join(tmpDir, "pi-system-prompt.md")
@@ -157,31 +160,47 @@ func resolvePiPaths(binary string) (resolved string, readPaths []string, err err
 // overrides, the ambient provider credentials Pi reads, and git credentials;
 // credentials resolved from soda.yaml travel on the command line instead.
 func piEnv(tmpDir string, opts runner.RunOpts, piBin, proxyURL string, settings runner.PiSettings) []string {
-	overrides := map[string]string{
-		"HOME":   tmpDir,
-		"TMPDIR": tmpDir,
-		"LANG":   envOrDefault("LANG", "en_US.UTF-8"),
+	// pi.env is explicit operator intent for non-reserved keys, but sandbox-
+	// controlled variables must not be overridable by it.
+	overrides := map[string]string{}
+	for key, val := range settings.ExtraEnv {
+		overrides[key] = val
 	}
+
+	overrides["HOME"] = tmpDir
+	overrides["TMPDIR"] = tmpDir
+	overrides["LANG"] = envOrDefault("LANG", "en_US.UTF-8")
 
 	// PATH: include pi binary dir, standard paths.
 	pathDirs := []string{filepath.Dir(piBin)}
 	pathDirs = append(pathDirs, "/usr/local/bin", "/usr/bin", "/bin")
 	overrides["PATH"] = strings.Join(pathDirs, ":")
 
-	// pi.env is explicit operator intent, so it wins over ambient values.
-	for key, val := range settings.ExtraEnv {
-		overrides[key] = val
+	// Forward ambient credentials only for the selected provider. Forwarding
+	// every provider's variables leaks unrelated host secrets into the phase;
+	// pi.env remains the explicit escape hatch for custom providers.
+	provider := strings.TrimSpace(settings.Provider)
+	if provider == "" {
+		if idx := strings.Index(settings.Model, "/"); idx > 0 {
+			if vars := runner.PiProviderEnvVars(settings.Model[:idx]); len(vars) > 0 {
+				provider = settings.Model[:idx]
+			}
+		}
+	}
+	credentialVars := runner.PiProviderEnvVars(provider)
+	if len(credentialVars) == 0 {
+		credentialVars = runner.PiAllCredentialEnvVars()
+		reason := "no pi.provider selected"
+		if provider != "" {
+			reason = fmt.Sprintf("unknown pi.provider %q", provider)
+		}
+		fmt.Fprintf(os.Stderr, "pi sandbox: warning: %s; forwarding all ambient provider credentials (use pi.env to scope explicitly)\n", reason)
 	}
 
-	// Forward the ambient credentials Pi itself reads, for every provider Pi
-	// knows about — not just Anthropic. Without this, a sandboxed run with
-	// `provider: openai` and OPENAI_API_KEY exported in soda's environment
-	// fails with "No API key found", while the standalone runner works.
-	//
 	// A resolved pi.api_key_helper/api_key_env key is NOT forwarded here: it
 	// travels on the command line (--api-key) so it outranks any stored
 	// auth.json credential, and so an ambient host key cannot shadow it.
-	for _, name := range runner.PiAllCredentialEnvVars() {
+	for _, name := range credentialVars {
 		if _, set := overrides[name]; set {
 			continue
 		}

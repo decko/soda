@@ -2248,6 +2248,27 @@ func TestCheckPi_Found(t *testing.T) {
 	}
 }
 
+func TestCheckPi_RequiredWhenRunnerPi(t *testing.T) {
+	env := allPassEnv()
+	env.ParsedConfig = &config.Config{Runner: "pi"}
+	env.LookPath = func(file string) (string, error) {
+		if file == "pi" {
+			return "", errors.New("not found")
+		}
+		return "/usr/bin/" + file, nil
+	}
+	r := checkPi(env)
+	if r.passed {
+		t.Fatal("expected failure")
+	}
+	if !r.required {
+		t.Error("pi check must be required when runner: pi")
+	}
+	if strings.Contains(r.detail, "optional") {
+		t.Errorf("required detail must not say optional: %q", r.detail)
+	}
+}
+
 func TestCheckPi_NotFound(t *testing.T) {
 	env := allPassEnv()
 	env.LookPath = func(file string) (string, error) {

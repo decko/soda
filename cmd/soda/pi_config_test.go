@@ -83,6 +83,17 @@ func TestCheckPiAuth_Helper(t *testing.T) {
 			t.Errorf("fix = %q, want chmod hint", r.fix)
 		}
 	})
+
+	t.Run("directory_helper_fails", func(t *testing.T) {
+		cfg := &config.Config{Runner: "pi", Model: "m", Pi: config.PiConfig{APIKeyHelper: t.TempDir()}}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed {
+			t.Fatalf("expected failure for directory helper, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "not executable") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
 }
 
 func TestCheckPiAuth_Env(t *testing.T) {
@@ -331,6 +342,23 @@ func TestValidatePiConfig(t *testing.T) {
 		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
 		if !result.hasErrors() {
 			t.Fatal("expected an error for a non-executable helper")
+		}
+		if !strings.Contains(result.errors[0], "not executable") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("directory_helper_is_an_error", func(t *testing.T) {
+		result := &validationResult{}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{APIKeyHelper: t.TempDir()},
+		}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, os.Stat)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a directory helper")
 		}
 		if !strings.Contains(result.errors[0], "not executable") {
 			t.Errorf("errors = %v", result.errors)

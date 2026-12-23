@@ -231,6 +231,52 @@ func TestParsePiStream(t *testing.T) {
 		}
 	})
 
+	t.Run("auto_retry_end_auth_is_fatal", func(t *testing.T) {
+		stream := `{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"401: invalid api key"}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		if err == nil || !piIsFatal(err) {
+			t.Fatalf("expected fatal auth error, got %v", err)
+		}
+		var te *TransientError
+		var se *SemanticError
+		if errors.As(err, &te) || errors.As(err, &se) {
+			t.Fatalf("auth failure must not be retryable, got %v", err)
+		}
+		if !strings.Contains(err.Error(), "rejected the credential") {
+			t.Errorf("error should explain the credential problem: %v", err)
+		}
+	})
+
+	t.Run("auto_retry_end_unknown_is_not_transient", func(t *testing.T) {
+		stream := `{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"something unexpected"}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		if err == nil {
+			t.Fatal("expected an error")
+		}
+		var te *TransientError
+		if errors.As(err, &te) {
+			t.Fatalf("exhausted retries must not be transient with reason unknown: %v", err)
+		}
+	})
+
+	t.Run("fatal_auth_error_survives_later_completion", func(t *testing.T) {
+		stream := `{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 invalid api key"}}` + "\n" +
+			`{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}],"stopReason":"stop"}}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		if err == nil || !piIsFatal(err) {
+			t.Fatalf("fatal auth error must survive a later completed turn, got %v", err)
+		}
+	})
+
+	t.Run("fatal_auth_error_outranks_prior_transient", func(t *testing.T) {
+		stream := `{"type":"auto_retry_end","success":false,"attempt":3,"finalError":"529 overloaded"}` + "\n" +
+			`{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 invalid api key"}}` + "\n"
+		_, err := ParsePiStream([]byte(stream), nil)
+		if err == nil || !piIsFatal(err) {
+			t.Fatalf("fatal auth error must outrank transient, got %v", err)
+		}
+	})
+
 	t.Run("multi_megabyte_line_is_parsed", func(t *testing.T) {
 		// agent_end embeds the whole message array; a write tool call embeds
 		// file contents. Lines above 1 MiB are normal on real runs.
@@ -377,6 +423,23 @@ func TestMapPiToolName(t *testing.T) {
 				t.Errorf("MapPiToolName(%q) = %q, want %q", input, got, want)
 			}
 		})
+	}
+}
+
+func TestValidatePiPrompt(t *testing.T) {
+	if err := ValidatePiPrompt(strings.Repeat("x", piMaxPromptBytes)); err != nil {
+		t.Errorf("prompt at limit must be accepted: %v", err)
+	}
+	err := ValidatePiPrompt(strings.Repeat("x", piMaxPromptBytes+1))
+	if err == nil || !strings.Contains(err.Error(), "per-argument") {
+		t.Fatalf("oversized prompt must fail with the OS limit message, got %v", err)
+	}
+}
+
+func TestPiWidenedTools(t *testing.T) {
+	got := PiWidenedTools([]string{"Read", "Bash(git:*)", "Grep", "Read(file)"})
+	if strings.Join(got, ",") != "Bash(git:*),Read(file)" {
+		t.Errorf("PiWidenedTools = %v", got)
 	}
 }
 
