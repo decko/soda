@@ -26,6 +26,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Pi `api_key_env` validation** — `soda validate` now reports an unset,
+  empty, or whitespace-only `pi.api_key_env` variable as an error instead of a
+  warning, matching run start; a present but blank variable name is also
+  rejected instead of silently falling back to ambient Pi auth.
 - **Pi runner invocation** — phases now run as `pi --mode json --no-session
   --no-context-files --no-skills --no-extensions --no-mcp`, with the system
   prompt passed via `--system-prompt <file>` and tools via `--tools`. The phase
@@ -39,10 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Pi `api_key_env` validation** — `soda validate`, `soda doctor`, and runtime
-  now trim whitespace consistently: a blank variable name behaves as unset
-  (ambient Pi auth), while an unset, empty, or whitespace-only value is
-  reported as an error by `soda validate` and `soda doctor` before a run starts.
+- **Pi `api_key_env` trimming** — `api_key_env` names and the named variable's
+  value are trimmed consistently in `soda validate`, `soda doctor`, and the
+  settings resolver; surrounding whitespace on a non-blank key is stripped
+  before it is passed to Pi.
 - **Second Pi review follow-ups** — sandbox credential forwarding now fails
   closed (no all-provider fallback; ambient keys are skipped when a configured
   key is present) and the default agent dir is not auto-mounted when a key is

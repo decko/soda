@@ -155,7 +155,11 @@ func ResolvePiSettings(in PiSettingsInput, getenv func(string) string, runHelper
 	}
 
 	helper := strings.TrimSpace(in.APIKeyHelper)
-	envName := strings.TrimSpace(in.APIKeyEnv)
+	rawEnv := in.APIKeyEnv
+	envName := strings.TrimSpace(rawEnv)
+	if rawEnv != "" && envName == "" {
+		return PiSettings{}, fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
+	}
 	if helper != "" && envName != "" {
 		return PiSettings{}, fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}

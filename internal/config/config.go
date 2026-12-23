@@ -377,7 +377,11 @@ func (c *Config) ValidatePi() error {
 		return nil
 	}
 
+	rawEnv := c.Pi.APIKeyEnv
 	envName := c.Pi.EffectiveAPIKeyEnv()
+	if rawEnv != "" && envName == "" {
+		return fmt.Errorf("pi: api_key_env is blank; remove the key or set a variable name")
+	}
 	if c.Pi.APIKeyHelper != "" && envName != "" {
 		return fmt.Errorf("pi: api_key_helper and api_key_env are mutually exclusive; configure one")
 	}

@@ -75,21 +75,30 @@ func TestValidatePi(t *testing.T) {
 		}
 	})
 
-	t.Run("whitespace_env_is_treated_as_unset", func(t *testing.T) {
+	t.Run("blank_env_name_is_an_error", func(t *testing.T) {
 		cfg := &Config{
 			Runner: "pi",
 			Model:  "claude-sonnet-4-6",
 			Pi:     PiConfig{APIKeyHelper: "/bin/key", APIKeyEnv: "  	 "},
 		}
-		if err := cfg.ValidatePi(); err != nil {
-			t.Errorf("whitespace-only api_key_env must not conflict with helper: %v", err)
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "api_key_env is blank") {
+			t.Fatalf("expected blank api_key_env error, got %v", err)
 		}
 	})
 
-	t.Run("whitespace_env_does_not_require_model", func(t *testing.T) {
+	t.Run("blank_env_name_is_an_error_without_model", func(t *testing.T) {
 		cfg := &Config{Runner: "pi", Pi: PiConfig{APIKeyEnv: "  	 "}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "api_key_env is blank") {
+			t.Fatalf("expected blank api_key_env error, got %v", err)
+		}
+	})
+
+	t.Run("padded_env_name_is_trimmed", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyEnv: "  KEY  "}}
 		if err := cfg.ValidatePi(); err != nil {
-			t.Errorf("whitespace-only api_key_env must behave as unset: %v", err)
+			t.Errorf("padded api_key_env should be trimmed and valid: %v", err)
 		}
 	})
 

@@ -157,10 +157,14 @@ against (it requires a model). Credentials are resolved in this order:
    OAuth subscription.
 
 `api_key_helper` and `api_key_env` are mutually exclusive. `api_key_env` names
-are trimmed, and a blank name counts as unset (ambient). The named variable must
-contain a non-whitespace value: `soda validate`, `soda doctor`, and run start
-all reject an unset, empty, or whitespace-only variable. A resolved key is
-passed to Pi with `--api-key`, Pi's non-persistent runtime override. That
+are trimmed; a present but blank name is rejected rather than silently
+switching to ambient credentials. The named variable must contain a
+non-whitespace value: surrounding whitespace is stripped and the trimmed value
+is passed to Pi with `--api-key`. `soda validate`, `soda doctor`, and run start
+all reject an unset, empty, or whitespace-only variable. `soda validate` now
+reports this as an error (previously a warning) so a configuration that cannot
+start no longer validates cleanly. A resolved key is passed to Pi with
+`--api-key`, Pi's non-persistent runtime override. That
 matters: Pi otherwise prefers the credential stored by `pi auth login` over
 provider environment variables, so an environment-only handoff would let a
 stale login silently win. With `--api-key` the key you configure is the key Pi

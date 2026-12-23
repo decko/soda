@@ -1003,6 +1003,17 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		binary = cfg.Pi.Binary
 	}
 
+	envName := cfg.Pi.EffectiveAPIKeyEnv()
+	if cfg.Pi.APIKeyEnv != "" && envName == "" {
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   "pi.api_key_env is blank",
+			fix:      "remove pi.api_key_env or set a variable name",
+		}
+	}
+
 	if cfg.Pi.APIKeyHelper != "" {
 		statFn := env.Stat
 		if statFn == nil {
@@ -1035,7 +1046,6 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		}
 	}
 
-	envName := cfg.Pi.EffectiveAPIKeyEnv()
 	if envName != "" {
 		if strings.TrimSpace(env.getenv(envName)) == "" {
 			return checkResult{

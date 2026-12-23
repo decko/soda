@@ -150,19 +150,22 @@ func TestCheckPiAuth_Env(t *testing.T) {
 		}
 	})
 
-	t.Run("whitespace_name_is_treated_as_unset", func(t *testing.T) {
+	t.Run("whitespace_name_fails", func(t *testing.T) {
 		cfg := &config.Config{
 			Runner: "pi",
 			Pi:     config.PiConfig{APIKeyEnv: "  	 "},
 		}
 		env := piEnv(cfg)
 		env.RunCmd = func(string, ...string) (string, error) {
-			t.Error("auth check must not use a whitespace-only env name")
+			t.Error("auth check must not run for a blank env name")
 			return "", nil
 		}
 		r := checkPiAuth(env)
-		if !r.skipped {
-			t.Fatalf("expected ambient skip for whitespace-only name, got %+v", r)
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for blank env name, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "api_key_env is blank") {
+			t.Errorf("detail = %q", r.detail)
 		}
 	})
 }
@@ -435,7 +438,7 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("whitespace_env_name_is_ambient", func(t *testing.T) {
+	t.Run("whitespace_env_name_is_an_error", func(t *testing.T) {
 		cfg := &config.Config{
 			Runner: "pi",
 			Model:  "m",
@@ -444,11 +447,17 @@ func TestValidatePiConfig(t *testing.T) {
 		result := &validationResult{}
 		var buf bytes.Buffer
 		validatePiConfig(&buf, result, cfg, getenvUnset, statOK)
-		if result.hasErrors() || len(result.warnings) != 0 {
-			t.Fatalf("unexpected findings: %+v", result)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a blank api_key_env name")
 		}
-		if !strings.Contains(buf.String(), "ambient") {
-			t.Errorf("output = %q, want ambient credentials", buf.String())
+		if len(result.warnings) != 0 {
+			t.Errorf("warnings = %v, want no warning", result.warnings)
+		}
+		if !strings.Contains(result.errors[0], "api_key_env is blank") {
+			t.Errorf("errors = %v", result.errors)
+		}
+		if strings.Contains(buf.String(), "ambient") {
+			t.Errorf("output = %q, must not claim ambient auth for a blank name", buf.String())
 		}
 	})
 

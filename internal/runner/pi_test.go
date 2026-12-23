@@ -552,6 +552,20 @@ func TestResolvePiSettings(t *testing.T) {
 		}
 	})
 
+	t.Run("api_key_env_value_is_trimmed", func(t *testing.T) {
+		settings, err := ResolvePiSettings(PiSettingsInput{
+			Provider:  "anthropic",
+			Model:     "claude-sonnet-4-6",
+			APIKeyEnv: "  MY_ANTHROPIC_KEY  ",
+		}, envWith(map[string]string{"MY_ANTHROPIC_KEY": "  test-key \n"}), nil)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if settings.APIKey != "test-key" {
+			t.Errorf("APIKey = %q, want trimmed key", settings.APIKey)
+		}
+	})
+
 	t.Run("api_key_helper_is_executed", func(t *testing.T) {
 		var received string
 		settings, err := ResolvePiSettings(PiSettingsInput{
@@ -614,17 +628,14 @@ func TestResolvePiSettings(t *testing.T) {
 		}
 	})
 
-	t.Run("whitespace_env_name_uses_ambient_credentials", func(t *testing.T) {
-		settings, err := ResolvePiSettings(PiSettingsInput{
+	t.Run("blank_env_name_is_an_error", func(t *testing.T) {
+		_, err := ResolvePiSettings(PiSettingsInput{
 			Provider:  "anthropic",
 			Model:     "claude-sonnet-4-6",
 			APIKeyEnv: "  	 ",
 		}, noEnv, nil)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if settings.APIKey != "" {
-			t.Errorf("expected ambient resolution for blank api_key_env, got %+v", settings)
+		if err == nil || !strings.Contains(err.Error(), "api_key_env is blank") {
+			t.Fatalf("expected blank api_key_env error, got %v", err)
 		}
 	})
 

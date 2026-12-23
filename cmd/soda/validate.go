@@ -650,6 +650,10 @@ func validatePiConfig(
 			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true
 		}
+	case cfg.Pi.APIKeyEnv != "":
+		// ValidatePi already reported the blank variable name; do not claim
+		// that ambient credentials are in use.
+		fmt.Fprintln(w, "✗ pi auth: api_key_env is blank")
 	default:
 		fmt.Fprintln(w, "✓ pi auth: ambient (pi auth.json, provider env vars, or OAuth login)")
 	}
