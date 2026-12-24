@@ -433,15 +433,22 @@ func credentialsHint(settings PiSettings) string {
 	return fmt.Sprintf("no API key available for provider %q; set pi.api_key_helper or pi.api_key_env in soda.yaml, export the provider's API key, or run: pi auth login %s", provider, provider)
 }
 
-// revertWorktree runs `git checkout -- .` in workDir to discard uncommitted
-// changes made by the agent after a budget overrun.
+// revertWorktree discards uncommitted changes made by the agent after a budget
+// overrun: tracked modifications are restored with git checkout, and untracked
+// files/directories inside workDir are removed with git clean -fd (ignored files
+// are preserved because -x is not used).
 func revertWorktree(workDir string) {
 	if workDir == "" {
 		return
 	}
-	cmd := exec.Command("git", "checkout", "--", ".")
-	cmd.Dir = workDir
-	_ = cmd.Run()
+	for _, args := range [][]string{
+		{"checkout", "--", "."},
+		{"clean", "-fd", "--", "."},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = workDir
+		_ = cmd.Run()
+	}
 }
 
 // piLimitedBuffer accumulates bytes up to a maximum, then silently discards excess.

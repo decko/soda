@@ -1056,8 +1056,12 @@ func TestRevertWorktree(t *testing.T) {
 	}
 
 	testFile := filepath.Join(dir, "file.txt")
+	ignoredFile := filepath.Join(dir, "ignored.log")
 	if err := os.WriteFile(testFile, []byte("original"), 0o644); err != nil {
 		t.Fatalf("write file: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
+		t.Fatalf("write gitignore: %v", err)
 	}
 	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
 		cmd := exec.Command("git", args...)
@@ -1070,6 +1074,20 @@ func TestRevertWorktree(t *testing.T) {
 	if err := os.WriteFile(testFile, []byte("modified"), 0o644); err != nil {
 		t.Fatalf("modify file: %v", err)
 	}
+	untrackedFile := filepath.Join(dir, "agent-created.txt")
+	if err := os.WriteFile(untrackedFile, []byte("scratch"), 0o644); err != nil {
+		t.Fatalf("write untracked file: %v", err)
+	}
+	untrackedDir := filepath.Join(dir, "agent-dir")
+	if err := os.MkdirAll(untrackedDir, 0o755); err != nil {
+		t.Fatalf("mkdir untracked dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(untrackedDir, "nested.txt"), []byte("nested"), 0o644); err != nil {
+		t.Fatalf("write nested file: %v", err)
+	}
+	if err := os.WriteFile(ignoredFile, []byte("keep me"), 0o644); err != nil {
+		t.Fatalf("write ignored file: %v", err)
+	}
 
 	revertWorktree(dir)
 
@@ -1079,6 +1097,15 @@ func TestRevertWorktree(t *testing.T) {
 	}
 	if string(got) != "original" {
 		t.Errorf("content after revert = %q, want %q", string(got), "original")
+	}
+	if _, err := os.Stat(untrackedFile); !os.IsNotExist(err) {
+		t.Errorf("untracked file still exists after revert (err=%v)", err)
+	}
+	if _, err := os.Stat(untrackedDir); !os.IsNotExist(err) {
+		t.Errorf("untracked dir still exists after revert (err=%v)", err)
+	}
+	if got, err := os.ReadFile(ignoredFile); err != nil || string(got) != "keep me" {
+		t.Errorf("ignored file after revert = %q (err=%v), want preserved", got, err)
 	}
 }
 
@@ -1094,6 +1121,7 @@ func TestBudgetEnforcement(t *testing.T) {
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "pi")
 	script := "#!/bin/sh\n" +
+		": > artifact.tmp\n" +
 		`echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input":100,"output":50,"cost":{"total":99.99}},"stopReason":"stop"}}'` + "\n"
 	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake pi: %v", err)
@@ -1155,6 +1183,9 @@ func TestBudgetEnforcement(t *testing.T) {
 	}
 	if string(got) != "clean" {
 		t.Errorf("worktree not reverted: content = %q, want %q", string(got), "clean")
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "artifact.tmp")); !os.IsNotExist(err) {
+		t.Errorf("untracked artifact.tmp still exists after budget abort (err=%v)", err)
 	}
 }
 
