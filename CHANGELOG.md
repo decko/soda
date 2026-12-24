@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Budget-abort worktree revert** — reverting a worktree after a budget kill
+  now also removes agent-created untracked files/directories (`git clean -fd`)
+  while preserving ignored files.
 - **`soda doctor` Pi auth check** — the delegated `pi auth check` now runs with
   `pi.env` merged into the child environment, so providers configured through
   `pi.env` no longer fail doctor while working at runtime.
