@@ -1016,6 +1016,32 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		}
 	}
 
+	if cfg.Pi.AgentDir != "" {
+		statFn := env.Stat
+		if statFn == nil {
+			statFn = os.Stat
+		}
+		info, err := statFn(cfg.Pi.AgentDir)
+		if err != nil {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("pi.agent_dir %s does not exist", cfg.Pi.AgentDir),
+				fix:      fmt.Sprintf("create the directory or run: pi auth login <provider> --agent-dir %s", pienv.ShellQuote(cfg.Pi.AgentDir)),
+			}
+		}
+		if !info.IsDir() {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("pi.agent_dir %s is not a directory", cfg.Pi.AgentDir),
+				fix:      "point pi.agent_dir at a directory",
+			}
+		}
+	}
+
 	if helper != "" {
 		statFn := env.Stat
 		if statFn == nil {

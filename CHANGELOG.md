@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Pi `agent_dir` resolution** — relative `pi.agent_dir` paths now resolve
+  against the config file directory at load time, so validate, doctor, the
+  standalone runner, and the sandbox adapter use the same absolute path; a
+  missing or non-directory path is rejected by validate and doctor.
 - **Pi credential field trimming** — `api_key_env` names and values, plus
   `api_key_helper` paths, are trimmed consistently; `soda validate` and
   `soda doctor` now use the trimmed name for lookups and reject invalid

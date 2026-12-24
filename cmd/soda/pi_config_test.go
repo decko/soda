@@ -117,6 +117,40 @@ func TestCheckPiAuth_Helper(t *testing.T) {
 			t.Errorf("detail = %q", r.detail)
 		}
 	})
+
+	t.Run("missing_agent_dir_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: filepath.Join(t.TempDir(), "missing")},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for missing agent_dir, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "does not exist") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("non_directory_agent_dir_fails", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "agent-file")
+		if err := os.WriteFile(path, []byte("file"), 0o644); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: path},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for non-directory agent_dir, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "not a directory") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
 }
 
 func TestCheckPiAuth_Env(t *testing.T) {
@@ -334,7 +368,7 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 		t.Helper()
 		cfg := &config.Config{
 			Runner: "pi",
-			Pi:     config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", AgentDir: "/tmp/pi-agent"},
+			Pi:     config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", AgentDir: t.TempDir()},
 		}
 		env := piEnv(cfg)
 		var captured []string
@@ -364,7 +398,7 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 		if !strings.Contains(args, "--provider anthropic") {
 			t.Errorf("args should pass the provider: %q", args)
 		}
-		if !strings.Contains(args, "--agent-dir /tmp/pi-agent") {
+		if !strings.Contains(args, "--agent-dir "+env.ParsedConfig.Pi.AgentDir) {
 			t.Errorf("args should pass the agent dir: %q", args)
 		}
 	})
@@ -803,7 +837,7 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("missing_agent_dir_is_a_warning", func(t *testing.T) {
+	t.Run("missing_agent_dir_is_an_error", func(t *testing.T) {
 		cfg := &config.Config{
 			Runner: "pi",
 			Model:  "m",
@@ -814,17 +848,30 @@ func TestValidatePiConfig(t *testing.T) {
 		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
 			return nil, errors.New("no such dir")
 		})
-		if result.hasErrors() {
-			t.Fatalf("unexpected errors: %v", result.errors)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a missing agent_dir")
 		}
-		found := false
-		for _, warning := range result.warnings {
-			if strings.Contains(warning, "agent_dir") {
-				found = true
-			}
+		if !strings.Contains(result.errors[0], "agent_dir") || !strings.Contains(result.errors[0], "does not exist") {
+			t.Errorf("errors = %v", result.errors)
 		}
-		if !found {
-			t.Errorf("warnings = %v", result.warnings)
+	})
+
+	t.Run("non_directory_agent_dir_is_an_error", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: "/tmp/not-a-dir"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
+			return mockFileInfo{name: "not-a-dir", isDir: false}, nil
+		})
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a non-directory agent_dir")
+		}
+		if !strings.Contains(result.errors[0], "not a directory") {
+			t.Errorf("errors = %v", result.errors)
 		}
 	})
 }

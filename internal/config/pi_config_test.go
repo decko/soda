@@ -215,6 +215,39 @@ func TestValidatePi(t *testing.T) {
 	})
 }
 
+func TestLoad_PiAgentDirRelativeToConfigFile(t *testing.T) {
+	dir := t.TempDir()
+	subdir := filepath.Join(dir, "project")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	path := filepath.Join(subdir, "soda.yaml")
+	content := "runner: pi\nmodel: m\npi:\n  agent_dir: ./pi-agent\n"
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+
+	// Load from a different working directory to prove the relative path is
+	// anchored at the config file directory, not the process cwd.
+	oldwd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(oldwd) })
+	if err := os.Chdir(t.TempDir()); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	want := filepath.Join(subdir, "pi-agent")
+	if cfg.Pi.AgentDir != want {
+		t.Errorf("Pi.AgentDir = %q, want %q", cfg.Pi.AgentDir, want)
+	}
+}
+
 func TestLoad_PiTildeExpansion(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

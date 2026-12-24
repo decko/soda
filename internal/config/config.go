@@ -327,8 +327,8 @@ func Load(path string) (*Config, error) {
 	// Expand ~ prefix in paths that users commonly set to home-relative values.
 	cfg.Auth.ApiKeyHelper = expandHome(cfg.Auth.ApiKeyHelper)
 	cfg.Pi.Binary = expandHome(cfg.Pi.Binary)
-	cfg.Pi.AgentDir = expandHome(cfg.Pi.AgentDir)
 	cfg.Pi.APIKeyHelper = expandHome(cfg.Pi.APIKeyHelper)
+	cfg.Pi.AgentDir = resolveRelativePath(cfg.Pi.AgentDir, filepath.Dir(path))
 
 	// Enforce hard limit on convention_checklist to prevent prompt bloat.
 	if len(cfg.ConventionChecklist) > maxConventionChecklistBytes {
@@ -337,6 +337,22 @@ func Load(path string) (*Config, error) {
 	}
 
 	return &cfg, nil
+}
+
+// resolveRelativePath expands a leading "~/" and makes a non-empty relative
+// path absolute against baseDir (normally the directory containing the config
+// file). This gives every consumer of pi.agent_dir the same path regardless of
+// the process working directory or worktree used at run time.
+func resolveRelativePath(path, baseDir string) string {
+	path = expandHome(path)
+	if path == "" || filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(absBase, path)
 }
 
 // expandHome expands a leading "~/" in path to the current user's home
