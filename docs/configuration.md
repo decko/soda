@@ -159,7 +159,10 @@ silently resolved. Keep `agent_dir` outside the repository (or gitignore it):
 it holds `auth.json`.
 
 `pi.env` is merged into Pi's environment for phase runs and for the delegated
-`pi auth check` run by `soda doctor`; entries override inherited variables.
+`pi auth check` run by `soda doctor` (other doctor probes do not use it); entries
+override inherited variables, and empty values set an empty variable rather than
+removing it. Invalid `pi.env` keys (empty, containing `=` or NUL) are rejected
+by config validation.
 
 Pi is multi-provider: `provider` selects which provider `--model` is resolved
 against (it requires a model). Credentials are resolved in this order:

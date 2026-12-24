@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -397,14 +399,20 @@ func TestCheckPiAuth_AppliesPiEnv(t *testing.T) {
 	}
 
 	t.Run("success_uses_pi_env", func(t *testing.T) {
-		env := piEnv(newCfg(t, "ready"))
+		cfg := newCfg(t, "ready")
+		env := piEnv(cfg)
 		var gotEnv map[string]string
+		var gotArgs []string
 		env.RunCmd = func(string, ...string) (string, error) {
 			t.Fatal("RunCmd must not be used when RunCmdWithEnv is available")
 			return "", nil
 		}
 		env.RunCmdWithEnv = func(name string, args []string, extraEnv map[string]string) (string, error) {
-			gotEnv = extraEnv
+			gotArgs = append([]string{}, args...)
+			gotEnv = make(map[string]string, len(extraEnv))
+			for key, value := range extraEnv {
+				gotEnv[key] = value
+			}
 			if name == "pi" && len(args) > 0 && args[0] == "auth" && extraEnv["PI_AUTH_TEST"] == "ready" {
 				return `{"status":"ready","provider":"anthropic","authType":"oauth"}`, nil
 			}
@@ -414,18 +422,23 @@ func TestCheckPiAuth_AppliesPiEnv(t *testing.T) {
 		if !r.passed || !r.required {
 			t.Fatalf("expected required pass, got %+v", r)
 		}
-		if gotEnv["PI_AUTH_TEST"] != "ready" {
+		if !reflect.DeepEqual(gotEnv, map[string]string{"PI_AUTH_TEST": "ready"}) {
 			t.Errorf("RunCmdWithEnv extraEnv = %v, want PI_AUTH_TEST=ready", gotEnv)
+		}
+		wantArgs := []string{"auth", "check", "--json", "--no-refresh", "--provider", "anthropic", "--agent-dir", cfg.Pi.AgentDir}
+		if !reflect.DeepEqual(gotArgs, wantArgs) {
+			t.Errorf("RunCmdWithEnv args = %v, want %v", gotArgs, wantArgs)
 		}
 	})
 
 	t.Run("failure_is_reported", func(t *testing.T) {
-		env := piEnv(newCfg(t, "missing"))
+		cfg := newCfg(t, "missing")
+		env := piEnv(cfg)
 		env.RunCmdWithEnv = func(name string, args []string, extraEnv map[string]string) (string, error) {
-			if extraEnv["PI_AUTH_TEST"] != "present" {
-				return `{"status":"not_ready","provider":"anthropic","reason":"missing_env"}`, errors.New("exit status 1")
+			if !reflect.DeepEqual(extraEnv, map[string]string{"PI_AUTH_TEST": "missing"}) {
+				t.Errorf("extraEnv = %v, want cfg.Pi.Env", extraEnv)
 			}
-			return `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil
+			return `{"status":"not_ready","provider":"anthropic","reason":"missing_env"}`, errors.New("exit status 1")
 		}
 		r := checkPiAuth(env)
 		if r.passed || !r.required {
@@ -435,21 +448,83 @@ func TestCheckPiAuth_AppliesPiEnv(t *testing.T) {
 			t.Errorf("detail = %q", r.detail)
 		}
 	})
+
+	t.Run("fallback_without_env_runner_fails_when_env_set", func(t *testing.T) {
+		env := piEnv(newCfg(t, "ready"))
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected failure when pi.env cannot be applied, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "cannot apply pi.env") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+}
+
+func TestDefaultDoctorEnvRunCmdWithEnv(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX shell test")
+	}
+	t.Setenv("INHERITED_TEST", "inherited")
+	t.Setenv("OVERRIDDEN_TEST", "old")
+
+	env := defaultDoctorEnv()
+	out, err := env.RunCmdWithEnv("sh", []string{"-c", `printf '%s|%s|%s' "$INHERITED_TEST" "$PI_AUTH_TEST" "$OVERRIDDEN_TEST"`},
+		map[string]string{"PI_AUTH_TEST": "from-env", "OVERRIDDEN_TEST": "new"})
+	if err != nil {
+		t.Fatalf("RunCmdWithEnv: %v", err)
+	}
+	if out != "inherited|from-env|new" {
+		t.Errorf("output = %q, want inherited|from-env|new", out)
+	}
 }
 
 func TestMergeDoctorEnv(t *testing.T) {
-	base := []string{"A=old", "B=keep", "C=old"}
-	extra := map[string]string{"A": "new", "C": "newer", "Z": "last"}
-
-	got := mergeDoctorEnv(base, extra)
-	want := []string{"B=keep", "A=new", "C=newer", "Z=last"}
-	if len(got) != len(want) {
-		t.Fatalf("mergeDoctorEnv() = %v, want %v", got, want)
+	tests := []struct {
+		name  string
+		base  []string
+		extra map[string]string
+		want  []string
+	}{
+		{
+			name:  "overrides_and_sorted_new_keys",
+			base:  []string{"A=old", "B=keep", "C=old"},
+			extra: map[string]string{"A": "new", "C": "newer", "Z": "last"},
+			want:  []string{"B=keep", "A=new", "C=newer", "Z=last"},
+		},
+		{
+			name:  "nil_extra_keeps_base",
+			base:  []string{"A=1", "B=2"},
+			extra: nil,
+			want:  []string{"A=1", "B=2"},
+		},
+		{
+			name:  "empty_base",
+			base:  nil,
+			extra: map[string]string{"A": "1"},
+			want:  []string{"A=1"},
+		},
+		{
+			name:  "empty_value_is_preserved",
+			base:  []string{"A=1"},
+			extra: map[string]string{"A": ""},
+			want:  []string{"A="},
+		},
+		{
+			name:  "malformed_extra_keys_are_skipped",
+			base:  []string{"KEEP=1"},
+			extra: map[string]string{"": "empty", "A=B": "bad", "A\x00B": "nul", "GOOD": "ok", "NULVAL": "a\x00b"},
+			want:  []string{"KEEP=1", "GOOD=ok"},
+		},
 	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Errorf("mergeDoctorEnv()[%d] = %q, want %q", i, got[i], want[i])
-		}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := mergeDoctorEnv(tt.base, tt.extra)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("mergeDoctorEnv() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

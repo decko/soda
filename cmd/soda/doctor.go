@@ -112,31 +112,43 @@ func (e *doctorEnv) getenv(key string) string {
 }
 
 // mergeDoctorEnv returns base with extra overriding any variables of the same
-// name. Keys are sorted so command output and tests are deterministic.
+// name. Malformed keys/values are skipped defensively (config validation rejects
+// them first). Extra keys are appended in sorted order for stable assertions.
 func mergeDoctorEnv(base []string, extra map[string]string) []string {
-	merged := make([]string, 0, len(base)+len(extra))
+	cleanExtra := make(map[string]string, len(extra))
+	for key, value := range extra {
+		if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, '\x00') {
+			continue
+		}
+		cleanExtra[key] = value
+	}
+	merged := make([]string, 0, len(base)+len(cleanExtra))
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if _, overridden := extra[key]; !overridden {
+		if _, overridden := cleanExtra[key]; !overridden {
 			merged = append(merged, entry)
 		}
 	}
-	keys := make([]string, 0, len(extra))
-	for key := range extra {
+	keys := make([]string, 0, len(cleanExtra))
+	for key := range cleanExtra {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		merged = append(merged, key+"="+extra[key])
+		merged = append(merged, key+"="+cleanExtra[key])
 	}
 	return merged
 }
 
 // runPiAuthCheck runs the delegated pi auth check with cfg.Pi.Env applied when
-// the injected environment supports it.
+// the injected environment supports it. A runner that cannot apply non-empty
+// pi.env fails explicitly instead of silently dropping the configured values.
 func (e *doctorEnv) runPiAuthCheck(binary string, args []string, extraEnv map[string]string) (string, error) {
 	if e.RunCmdWithEnv != nil {
 		return e.RunCmdWithEnv(binary, args, extraEnv)
+	}
+	if len(extraEnv) > 0 {
+		return "", errors.New("doctor environment runner cannot apply pi.env")
 	}
 	return e.RunCmd(binary, args...)
 }
