@@ -117,6 +117,59 @@ func TestCheckPiAuth_Helper(t *testing.T) {
 			t.Errorf("detail = %q", r.detail)
 		}
 	})
+
+	t.Run("missing_agent_dir_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: filepath.Join(t.TempDir(), "missing")},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for missing agent_dir, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "does not exist") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("non_directory_agent_dir_fails", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "agent-file")
+		if err := os.WriteFile(path, []byte("file"), 0o644); err != nil {
+			t.Fatalf("write file: %v", err)
+		}
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: path},
+		}
+		r := checkPiAuth(piEnv(cfg))
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for non-directory agent_dir, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "not a directory") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+
+	t.Run("inaccessible_agent_dir_fails", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: "/locked/agent"},
+		}
+		env := piEnv(cfg)
+		env.Stat = func(string) (os.FileInfo, error) {
+			return nil, errors.New("permission denied")
+		}
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure for inaccessible agent_dir, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "not accessible") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
 }
 
 func TestCheckPiAuth_Env(t *testing.T) {
@@ -330,11 +383,12 @@ func TestCheckPiAuth_Env(t *testing.T) {
 }
 
 func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
-	newEnv := func(t *testing.T, output string, err error) (*doctorEnv, *[]string) {
+	newEnv := func(t *testing.T, output string, err error) (*doctorEnv, *[]string, string) {
 		t.Helper()
+		agentDir := t.TempDir()
 		cfg := &config.Config{
 			Runner: "pi",
-			Pi:     config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", AgentDir: "/tmp/pi-agent"},
+			Pi:     config.PiConfig{Provider: "anthropic", Model: "claude-sonnet-4-6", AgentDir: agentDir},
 		}
 		env := piEnv(cfg)
 		var captured []string
@@ -345,11 +399,11 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 			}
 			return "", nil
 		}
-		return env, &captured
+		return env, &captured, agentDir
 	}
 
 	t.Run("ready_provider", func(t *testing.T) {
-		env, captured := newEnv(t, `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
+		env, captured, agentDir := newEnv(t, `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
 		r := checkPiAuth(env)
 		if !r.passed || !r.required {
 			t.Fatalf("expected required pass, got %+v", r)
@@ -364,14 +418,14 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 		if !strings.Contains(args, "--provider anthropic") {
 			t.Errorf("args should pass the provider: %q", args)
 		}
-		if !strings.Contains(args, "--agent-dir /tmp/pi-agent") {
+		if !strings.Contains(args, "--agent-dir "+agentDir) {
 			t.Errorf("args should pass the agent dir: %q", args)
 		}
 	})
 
 	t.Run("ready_provider_with_stderr_noise", func(t *testing.T) {
 		// RunCmd merges stderr into stdout; Pi may warn before the JSON.
-		env, _ := newEnv(t, "Warning: no session dir\n"+`{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
+		env, _, _ := newEnv(t, "Warning: no session dir\n"+`{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil)
 		r := checkPiAuth(env)
 		if !r.passed {
 			t.Fatalf("expected pass despite leading diagnostics, got %+v", r)
@@ -379,7 +433,7 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 	})
 
 	t.Run("not_ready_provider", func(t *testing.T) {
-		env, _ := newEnv(t, `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`, errors.New("exit status 1"))
+		env, _, _ := newEnv(t, `{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}`, errors.New("exit status 1"))
 		r := checkPiAuth(env)
 		if r.passed || !r.required {
 			t.Fatalf("expected required failure, got %+v", r)
@@ -393,7 +447,7 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 	})
 
 	t.Run("invalid_credentials", func(t *testing.T) {
-		env, _ := newEnv(t, `{"status":"invalid","provider":"anthropic","reason":"expired"}`, errors.New("exit status 2"))
+		env, _, _ := newEnv(t, `{"status":"invalid","provider":"anthropic","reason":"expired"}`, errors.New("exit status 2"))
 		r := checkPiAuth(env)
 		if r.passed {
 			t.Fatalf("expected failure, got %+v", r)
@@ -404,7 +458,7 @@ func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 	})
 
 	t.Run("unparseable_output", func(t *testing.T) {
-		env, _ := newEnv(t, "not json", errors.New("boom"))
+		env, _, _ := newEnv(t, "not json", errors.New("boom"))
 		r := checkPiAuth(env)
 		if r.passed {
 			t.Fatalf("expected failure, got %+v", r)
@@ -803,7 +857,7 @@ func TestValidatePiConfig(t *testing.T) {
 		}
 	})
 
-	t.Run("missing_agent_dir_is_a_warning", func(t *testing.T) {
+	t.Run("missing_agent_dir_is_an_error", func(t *testing.T) {
 		cfg := &config.Config{
 			Runner: "pi",
 			Model:  "m",
@@ -812,19 +866,52 @@ func TestValidatePiConfig(t *testing.T) {
 		result := &validationResult{}
 		var buf bytes.Buffer
 		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
-			return nil, errors.New("no such dir")
+			return nil, os.ErrNotExist
 		})
-		if result.hasErrors() {
-			t.Fatalf("unexpected errors: %v", result.errors)
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a missing agent_dir")
 		}
-		found := false
-		for _, warning := range result.warnings {
-			if strings.Contains(warning, "agent_dir") {
-				found = true
-			}
+		if !strings.Contains(result.errors[0], "agent_dir") || !strings.Contains(result.errors[0], "does not exist") {
+			t.Errorf("errors = %v", result.errors)
 		}
-		if !found {
-			t.Errorf("warnings = %v", result.warnings)
+	})
+
+	t.Run("inaccessible_agent_dir_is_an_error", func(t *testing.T) {
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: "/locked/agent"},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
+			return nil, errors.New("permission denied")
+		})
+		if !result.hasErrors() {
+			t.Fatal("expected an error for an inaccessible agent_dir")
+		}
+		if !strings.Contains(result.errors[0], "not accessible") {
+			t.Errorf("errors = %v", result.errors)
+		}
+	})
+
+	t.Run("non_directory_agent_dir_is_an_error", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "not-a-dir")
+		cfg := &config.Config{
+			Runner: "pi",
+			Model:  "m",
+			Pi:     config.PiConfig{AgentDir: path},
+		}
+		result := &validationResult{}
+		var buf bytes.Buffer
+		validatePiConfig(&buf, result, cfg, getenvUnset, func(string) (os.FileInfo, error) {
+			return mockFileInfo{name: "not-a-dir", isDir: false}, nil
+		})
+		if !result.hasErrors() {
+			t.Fatal("expected an error for a non-directory agent_dir")
+		}
+		if !strings.Contains(result.errors[0], "not a directory") {
+			t.Errorf("errors = %v", result.errors)
 		}
 	})
 }

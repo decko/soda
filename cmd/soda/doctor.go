@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1013,6 +1015,41 @@ func checkPiAuth(env *doctorEnv) checkResult {
 			required: true,
 			detail:   err.Error(),
 			fix:      "fix the pi block in soda.yaml",
+		}
+	}
+
+	if cfg.Pi.AgentDir != "" {
+		statFn := env.Stat
+		if statFn == nil {
+			statFn = os.Stat
+		}
+		info, err := statFn(cfg.Pi.AgentDir)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return checkResult{
+					name:     name,
+					passed:   false,
+					required: true,
+					detail:   fmt.Sprintf("pi.agent_dir %s does not exist", cfg.Pi.AgentDir),
+					fix:      fmt.Sprintf("create it with: mkdir -p -m 700 %s, then: pi auth login <provider> --agent-dir %s", pienv.ShellQuote(cfg.Pi.AgentDir), pienv.ShellQuote(cfg.Pi.AgentDir)),
+				}
+			}
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("pi.agent_dir %s is not accessible: %v", cfg.Pi.AgentDir, err),
+				fix:      "check permissions and parent directories for pi.agent_dir",
+			}
+		}
+		if !info.IsDir() {
+			return checkResult{
+				name:     name,
+				passed:   false,
+				required: true,
+				detail:   fmt.Sprintf("pi.agent_dir %s is not a directory", cfg.Pi.AgentDir),
+				fix:      "point pi.agent_dir at a directory",
+			}
 		}
 	}
 

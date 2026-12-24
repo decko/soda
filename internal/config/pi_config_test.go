@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -211,6 +212,82 @@ func TestValidatePi(t *testing.T) {
 		}
 		if err := cfg.ValidatePi(); err != nil {
 			t.Errorf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestLoad_PiAgentDirResolution(t *testing.T) {
+	dir := t.TempDir()
+	subdir := filepath.Join(dir, "project")
+	if err := os.MkdirAll(subdir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	absolute := filepath.Join(dir, "abs-agent")
+
+	tests := []struct {
+		name    string
+		agent   string
+		want    string
+		wantErr bool
+	}{
+		{name: "unset_stays_empty", agent: "", want: ""},
+		{name: "whitespace_only_is_unset", agent: "   ", want: ""},
+		{name: "relative_resolves_against_config_dir", agent: "./pi-agent", want: filepath.Join(subdir, "pi-agent")},
+		{name: "relative_with_parent_segments", agent: "../shared/agent", want: filepath.Join(dir, "shared/agent")},
+		{name: "absolute_preserved", agent: absolute, want: absolute},
+		{name: "tilde_expands_to_home", agent: "~/pi-agent", want: filepath.Join(dir, "pi-agent")},
+		{name: "bare_tilde_is_rejected", agent: "~", wantErr: true},
+		{name: "tilde_user_is_rejected", agent: "~user/agent", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HOME", dir)
+			path := filepath.Join(subdir, "soda.yaml")
+			content := "runner: pi\nmodel: m\n"
+			if tt.agent != "" {
+				content += "pi:\n  agent_dir: " + strconv.Quote(tt.agent) + "\n"
+			} else {
+				content += "pi:\n  provider: anthropic\n"
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			// Load from a different working directory to prove relative paths
+			// are anchored at the config file directory, not the process cwd.
+			t.Chdir(t.TempDir())
+
+			cfg, err := Load(path)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatal("Load succeeded, want error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Pi.AgentDir != tt.want {
+				t.Errorf("Pi.AgentDir = %q, want %q", cfg.Pi.AgentDir, tt.want)
+			}
+		})
+	}
+
+	t.Run("relative_config_path", func(t *testing.T) {
+		path := filepath.Join(subdir, "soda.yaml")
+		content := "runner: pi\nmodel: m\npi:\n  agent_dir: ./pi-agent\n"
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+		t.Chdir(dir)
+		cfg, err := Load(filepath.Join("project", "soda.yaml"))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		want := filepath.Join(subdir, "pi-agent")
+		if cfg.Pi.AgentDir != want {
+			t.Errorf("Pi.AgentDir = %q, want %q", cfg.Pi.AgentDir, want)
 		}
 	})
 }

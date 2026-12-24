@@ -137,12 +137,26 @@ pi:
   binary: string           # path to pi; empty = exec.LookPath("pi")
   provider: string         # pi --provider; restricts --model lookup
   model: string            # pi --model; accepts "provider/id"; empty = top-level model
-  agent_dir: string        # pi --agent-dir; directory holding auth.json and models.json
+  agent_dir: string        # pi --agent-dir; directory holding auth.json and models.json (relative to soda.yaml)
   api_key_env: string      # env var in soda's environment holding the provider API key
   api_key_helper: string   # executable that prints the API key to stdout
   env:                     # extra environment variables for the pi process
     PI_TELEMETRY_DISABLED: "1"
 ```
+
+`agent_dir` is resolved once at config load: `~/` expands to the home
+directory, relative paths resolve against the directory containing `soda.yaml`,
+and the resulting absolute path is used by validate, doctor, the standalone Pi
+runner, and the sandbox adapter; an unset or empty value stays unset and Pi uses
+its default agent directory. When set, it must be an existing directory;
+`soda validate` and `soda doctor` reject missing or non-directory paths, and a
+stat failure other than not-exist is reported as inaccessible. Existing relative
+configs that relied on the process cwd must switch to an absolute path or adjust
+the value to sit beside `soda.yaml`. Only `pi.agent_dir` is config-relative:
+`pi.binary`, `pi.api_key_helper`, and `auth.api_key_helper` keep their existing
+working-directory behaviour; bare `~` and `~user` are rejected rather than
+silently resolved. Keep `agent_dir` outside the repository (or gitignore it):
+it holds `auth.json`.
 
 Pi is multi-provider: `provider` selects which provider `--model` is resolved
 against (it requires a model). Credentials are resolved in this order:

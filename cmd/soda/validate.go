@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -713,8 +715,15 @@ func validatePiConfigWithOptions(
 	}
 
 	if cfg.Pi.AgentDir != "" {
-		if _, err := stat(cfg.Pi.AgentDir); err != nil {
-			result.addWarning("pi: agent_dir %s does not exist — run: pi auth login <provider> --agent-dir %s", cfg.Pi.AgentDir, cfg.Pi.AgentDir)
+		info, err := stat(cfg.Pi.AgentDir)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				result.addError("pi: agent_dir %s does not exist — create it with: mkdir -p -m 700 %s, then: pi auth login <provider> --agent-dir %s", cfg.Pi.AgentDir, pienv.ShellQuote(cfg.Pi.AgentDir), pienv.ShellQuote(cfg.Pi.AgentDir))
+			} else {
+				result.addError("pi: agent_dir %s is not accessible: %v", cfg.Pi.AgentDir, err)
+			}
+		} else if !info.IsDir() {
+			result.addError("pi: agent_dir %s is not a directory — point pi.agent_dir at a directory", cfg.Pi.AgentDir)
 		} else {
 			fmt.Fprintf(w, "✓ pi agent-dir: %s\n", cfg.Pi.AgentDir)
 		}
