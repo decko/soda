@@ -158,6 +158,9 @@ working-directory behaviour; bare `~` and `~user` are rejected rather than
 silently resolved. Keep `agent_dir` outside the repository (or gitignore it):
 it holds `auth.json`.
 
+`pi.env` is merged into Pi's environment for phase runs and for the delegated
+`pi auth check` run by `soda doctor`; entries override inherited variables.
+
 Pi is multi-provider: `provider` selects which provider `--model` is resolved
 against (it requires a model). Credentials are resolved in this order:
 

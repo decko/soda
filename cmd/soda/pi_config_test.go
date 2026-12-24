@@ -382,6 +382,77 @@ func TestCheckPiAuth_Env(t *testing.T) {
 	})
 }
 
+func TestCheckPiAuth_AppliesPiEnv(t *testing.T) {
+	newCfg := func(t *testing.T, envValue string) *config.Config {
+		t.Helper()
+		return &config.Config{
+			Runner: "pi",
+			Pi: config.PiConfig{
+				Provider: "anthropic",
+				Model:    "claude-sonnet-4-6",
+				AgentDir: t.TempDir(),
+				Env:      map[string]string{"PI_AUTH_TEST": envValue},
+			},
+		}
+	}
+
+	t.Run("success_uses_pi_env", func(t *testing.T) {
+		env := piEnv(newCfg(t, "ready"))
+		var gotEnv map[string]string
+		env.RunCmd = func(string, ...string) (string, error) {
+			t.Fatal("RunCmd must not be used when RunCmdWithEnv is available")
+			return "", nil
+		}
+		env.RunCmdWithEnv = func(name string, args []string, extraEnv map[string]string) (string, error) {
+			gotEnv = extraEnv
+			if name == "pi" && len(args) > 0 && args[0] == "auth" && extraEnv["PI_AUTH_TEST"] == "ready" {
+				return `{"status":"ready","provider":"anthropic","authType":"oauth"}`, nil
+			}
+			return `{"status":"not_ready","provider":"anthropic","reason":"missing_env"}`, errors.New("exit status 1")
+		}
+		r := checkPiAuth(env)
+		if !r.passed || !r.required {
+			t.Fatalf("expected required pass, got %+v", r)
+		}
+		if gotEnv["PI_AUTH_TEST"] != "ready" {
+			t.Errorf("RunCmdWithEnv extraEnv = %v, want PI_AUTH_TEST=ready", gotEnv)
+		}
+	})
+
+	t.Run("failure_is_reported", func(t *testing.T) {
+		env := piEnv(newCfg(t, "missing"))
+		env.RunCmdWithEnv = func(name string, args []string, extraEnv map[string]string) (string, error) {
+			if extraEnv["PI_AUTH_TEST"] != "present" {
+				return `{"status":"not_ready","provider":"anthropic","reason":"missing_env"}`, errors.New("exit status 1")
+			}
+			return `{"status":"ready","provider":"anthropic","authType":"api_key"}`, nil
+		}
+		r := checkPiAuth(env)
+		if r.passed || !r.required {
+			t.Fatalf("expected required failure, got %+v", r)
+		}
+		if !strings.Contains(r.detail, "missing_env") {
+			t.Errorf("detail = %q", r.detail)
+		}
+	})
+}
+
+func TestMergeDoctorEnv(t *testing.T) {
+	base := []string{"A=old", "B=keep", "C=old"}
+	extra := map[string]string{"A": "new", "C": "newer", "Z": "last"}
+
+	got := mergeDoctorEnv(base, extra)
+	want := []string{"B=keep", "A=new", "C=newer", "Z=last"}
+	if len(got) != len(want) {
+		t.Fatalf("mergeDoctorEnv() = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("mergeDoctorEnv()[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestCheckPiAuth_DelegatesToPi(t *testing.T) {
 	newEnv := func(t *testing.T, output string, err error) (*doctorEnv, *[]string, string) {
 		t.Helper()

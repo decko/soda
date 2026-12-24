@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -38,6 +39,7 @@ type checkResult struct {
 type doctorEnv struct {
 	LookPath           func(file string) (string, error)
 	RunCmd             func(name string, args ...string) (string, error)
+	RunCmdWithEnv      func(name string, args []string, extraEnv map[string]string) (string, error)
 	Stat               func(name string) (os.FileInfo, error)
 	LoadConfig         func(path string) (*config.Config, error)
 	UserConfigDir      func() (string, error)
@@ -75,6 +77,14 @@ func defaultDoctorEnv() *doctorEnv {
 			out, err := exec.Command(name, args...).CombinedOutput()
 			return strings.TrimSpace(string(out)), err
 		},
+		RunCmdWithEnv: func(name string, args []string, extraEnv map[string]string) (string, error) {
+			command := exec.Command(name, args...)
+			if len(extraEnv) > 0 {
+				command.Env = mergeDoctorEnv(os.Environ(), extraEnv)
+			}
+			out, err := command.CombinedOutput()
+			return strings.TrimSpace(string(out)), err
+		},
 		Stat:          os.Stat,
 		LoadConfig:    config.Load,
 		UserConfigDir: os.UserConfigDir,
@@ -99,6 +109,36 @@ func (e *doctorEnv) getenv(key string) string {
 		return e.Getenv(key)
 	}
 	return os.Getenv(key)
+}
+
+// mergeDoctorEnv returns base with extra overriding any variables of the same
+// name. Keys are sorted so command output and tests are deterministic.
+func mergeDoctorEnv(base []string, extra map[string]string) []string {
+	merged := make([]string, 0, len(base)+len(extra))
+	for _, entry := range base {
+		key, _, _ := strings.Cut(entry, "=")
+		if _, overridden := extra[key]; !overridden {
+			merged = append(merged, entry)
+		}
+	}
+	keys := make([]string, 0, len(extra))
+	for key := range extra {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		merged = append(merged, key+"="+extra[key])
+	}
+	return merged
+}
+
+// runPiAuthCheck runs the delegated pi auth check with cfg.Pi.Env applied when
+// the injected environment supports it.
+func (e *doctorEnv) runPiAuthCheck(binary string, args []string, extraEnv map[string]string) (string, error) {
+	if e.RunCmdWithEnv != nil {
+		return e.RunCmdWithEnv(binary, args, extraEnv)
+	}
+	return e.RunCmd(binary, args...)
 }
 
 func newDoctorCmd() *cobra.Command {
@@ -1125,7 +1165,7 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		args = append(args, "--agent-dir", cfg.Pi.AgentDir)
 	}
 
-	out, err := env.RunCmd(binary, args...)
+	out, err := env.runPiAuthCheck(binary, args, cfg.Pi.Env)
 	var status struct {
 		Status   string `json:"status"`
 		Provider string `json:"provider"`
