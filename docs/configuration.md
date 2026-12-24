@@ -157,17 +157,18 @@ against (it requires a model). Credentials are resolved in this order:
    OAuth subscription.
 
 `api_key_helper` and `api_key_env` are mutually exclusive. Both credential
-fields and the named variable's value are trimmed (literal leading or trailing
-whitespace is not representable). An omitted or empty `api_key_env` means
-ambient Pi auth. A non-empty but whitespace-only name or helper path is
-rejected, as is a variable name containing whitespace, control characters, or
-`=`; names with dashes, dots, or a leading digit remain valid because the
-process environment accepts them (POSIX `export` cannot set those; use `env
-'NAME=...' soda ...`). The named variable must contain a
+fields and the named variable's value are trimmed (leading/trailing whitespace
+in YAML scalars is stripped, not preserved). An omitted or empty `api_key_env`
+means ambient Pi auth. A non-empty but whitespace-only name or helper path is
+rejected, as is a variable name containing whitespace, non-printable/invalid
+UTF-8 characters, or `=`; names with dashes, dots, or a leading digit remain
+valid because the process environment accepts them (POSIX `export` cannot set
+those; use `env -- 'NAME=...' soda ...`). The named variable must contain a
 non-whitespace value; surrounding whitespace is stripped and the trimmed value
-is passed to Pi with `--api-key`, Pi's non-persistent runtime override. `soda
-validate`, `soda doctor`, and run start all reject an unset, empty, or
-whitespace-only variable.
+is passed to Pi with `--api-key`, Pi's non-persistent runtime override; helper
+output is trimmed the same way, and helper paths are otherwise only checked for
+blank/control/invalid-UTF-8 values. `soda validate`, `soda doctor`, and run
+start all reject an unset, empty, or whitespace-only variable.
 
 That matters: Pi otherwise prefers the credential stored by `pi auth login`
 over provider environment variables, so an environment-only handoff would let a
@@ -177,9 +178,10 @@ this host for the duration of a phase.
 
 `soda validate` now reports these errors (previously a warning) so a
 configuration that cannot start no longer validates cleanly. For config-only CI
-checks without secrets, set the variable to a non-empty dummy value in the job
-environment, or remove `api_key_env` only if ambient `pi auth login` credentials
-are intended — removing it changes runtime credential selection.
+checks without secrets, run `soda validate --config-only`, which downgrades the
+missing-variable check to a warning and never changes credential selection or
+suggests a dummy key. Removing `api_key_env` from a shared config changes
+runtime auth to ambient `pi auth login`.
 
 When a credential for the same provider is also saved in `agent_dir/auth.json`
 (from `pi auth login`), `soda validate` and `soda doctor` call out that the

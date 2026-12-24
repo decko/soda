@@ -14,12 +14,14 @@ func TestValidateName(t *testing.T) {
 	}
 
 	invalid := map[string]string{
-		"blank":       " \t ",
+		"blank":       " 	 ",
 		"space":       "MY KEY",
 		"equals":      "KEY=secret",
 		"newline":     "KEY\nNAME",
 		"nul":         "KEY\x00NAME",
 		"invalidutf8": "KEY\xff",
+		"zero_width":  "KEY\u200bNAME",
+		"bidi":        "KEY\u202eNAME",
 	}
 	for label, name := range invalid {
 		t.Run(label, func(t *testing.T) {
@@ -32,6 +34,9 @@ func TestValidateName(t *testing.T) {
 			}
 		})
 	}
+	if err := ValidateName(""); err != nil {
+		t.Errorf("ValidateName(\"\") = %v, want nil", err)
+	}
 }
 
 func TestValidateHelper(t *testing.T) {
@@ -41,8 +46,13 @@ func TestValidateHelper(t *testing.T) {
 	if err := ValidateHelper("  /bin/get-key  "); err != nil {
 		t.Errorf("unexpected error for padded path: %v", err)
 	}
-	if err := ValidateHelper(" \t "); err == nil || !strings.Contains(err.Error(), "blank") {
+	if err := ValidateHelper(" 	 "); err == nil || !strings.Contains(err.Error(), "blank") {
 		t.Fatalf("expected blank-helper error, got %v", err)
+	}
+	for _, path := range []string{"a\nb", "a\x1bb", "a\xffb"} {
+		if err := ValidateHelper(path); err == nil {
+			t.Errorf("ValidateHelper(%q) = nil, want error", path)
+		}
 	}
 }
 
@@ -77,11 +87,17 @@ func TestShellQuote(t *testing.T) {
 }
 
 func TestEnvHint(t *testing.T) {
-	if got := EnvHint("PI_KEY"); !strings.Contains(got, "export PI_KEY=...") {
+	if got := EnvHint("PI_KEY"); !strings.Contains(got, "export PI_KEY='<api-key>'") {
 		t.Errorf("EnvHint(PI_KEY) = %q, want export hint", got)
 	}
-	got := EnvHint("a-b")
-	if strings.Contains(got, "export") || !strings.Contains(got, "env 'a-b=...' soda") {
-		t.Errorf("EnvHint(a-b) = %q, want safe env hint", got)
+	for _, name := range []string{"a-b", "1KEY", "-KEY", "KEY;id", "KEY$(id)", "KEY`id`", "KEY'x"} {
+		got := EnvHint(name)
+		if strings.Contains(got, "export") {
+			t.Errorf("EnvHint(%q) = %q, must not emit export", name, got)
+		}
+		want := "env -- " + ShellQuote(name+"=<api-key>") + " soda"
+		if !strings.Contains(got, want) {
+			t.Errorf("EnvHint(%q) = %q, want %q", name, got, want)
+		}
 	}
 }

@@ -1006,31 +1006,13 @@ func checkPiAuth(env *doctorEnv) checkResult {
 
 	envName := cfg.Pi.EffectiveAPIKeyEnv()
 	helper := cfg.Pi.EffectiveAPIKeyHelper()
-	if envNameErr := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv); envNameErr != nil {
+	if err := cfg.ValidatePi(); err != nil {
 		return checkResult{
 			name:     name,
 			passed:   false,
 			required: true,
-			detail:   envNameErr.Error(),
-			fix:      "set pi.api_key_env to a valid environment variable name or remove it",
-		}
-	}
-	if helperErr := config.ValidatePiHelper(cfg.Pi.APIKeyHelper); helperErr != nil {
-		return checkResult{
-			name:     name,
-			passed:   false,
-			required: true,
-			detail:   helperErr.Error(),
-			fix:      "set pi.api_key_helper to an executable path or remove it",
-		}
-	}
-	if helper != "" && envName != "" {
-		return checkResult{
-			name:     name,
-			passed:   false,
-			required: true,
-			detail:   "pi: api_key_helper and api_key_env are mutually exclusive; configure one",
-			fix:      "configure one credential source in soda.yaml",
+			detail:   err.Error(),
+			fix:      "fix the pi block in soda.yaml",
 		}
 	}
 

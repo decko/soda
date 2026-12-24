@@ -45,8 +45,8 @@ func ValidateName(raw string) error {
 		return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use valid UTF-8 without whitespace, control characters, or '='")
 	}
 	for _, r := range name {
-		if r == '=' || unicode.IsSpace(r) || unicode.IsControl(r) {
-			return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use a name without whitespace, control characters, or '='")
+		if r == '=' || unicode.IsSpace(r) || !unicode.IsPrint(r) {
+			return fmt.Errorf("pi: api_key_env is not a valid environment variable name; use a name without whitespace, non-printable characters, or '='")
 		}
 	}
 	return nil
@@ -66,22 +66,32 @@ func ShellQuote(value string) string {
 
 // EnvHint returns an actionable hint for setting an environment variable.
 // Only shell-identifier names get an export command; other names (accepted by
-// the process environment) use env with a quoted NAME=... assignment.
+// the process environment) use env -- with a quoted NAME=... operand.
 func EnvHint(name string) string {
 	if IsShellSafeName(name) {
-		return fmt.Sprintf("export %s=... before running soda", name)
+		return fmt.Sprintf("export %s='<api-key>' before running soda", name)
 	}
-	return fmt.Sprintf("set it before running soda, e.g. env %s soda ...", ShellQuote(name+"=..."))
+	return fmt.Sprintf("set it before running soda, e.g. env -- %s soda ...", ShellQuote(name+"=<api-key>"))
 }
 
 // ValidateHelper validates a configured pi.api_key_helper value. An omitted
-// (empty) value is valid; a present but blank path is an error.
+// (empty) value is valid; a present but blank, invalid UTF-8, or control-
+// character path is an error.
 func ValidateHelper(raw string) error {
 	if raw == "" {
 		return nil
 	}
-	if EffectiveHelper(raw) == "" {
+	helper := EffectiveHelper(raw)
+	if helper == "" {
 		return fmt.Errorf("pi: api_key_helper is blank; remove the key or set an executable path")
+	}
+	if !utf8.ValidString(helper) {
+		return fmt.Errorf("pi: api_key_helper is not a valid path")
+	}
+	for _, r := range helper {
+		if unicode.IsControl(r) {
+			return fmt.Errorf("pi: api_key_helper is not a valid path; remove control characters")
+		}
 	}
 	return nil
 }
