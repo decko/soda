@@ -328,7 +328,11 @@ func Load(path string) (*Config, error) {
 	cfg.Auth.ApiKeyHelper = expandHome(cfg.Auth.ApiKeyHelper)
 	cfg.Pi.Binary = expandHome(cfg.Pi.Binary)
 	cfg.Pi.APIKeyHelper = expandHome(cfg.Pi.APIKeyHelper)
-	cfg.Pi.AgentDir = resolveRelativePath(cfg.Pi.AgentDir, filepath.Dir(path))
+	agentDir, err := resolveRelativePath(cfg.Pi.AgentDir, filepath.Dir(path))
+	if err != nil {
+		return nil, fmt.Errorf("config: pi.agent_dir: %w", err)
+	}
+	cfg.Pi.AgentDir = agentDir
 
 	// Enforce hard limit on convention_checklist to prevent prompt bloat.
 	if len(cfg.ConventionChecklist) > maxConventionChecklistBytes {
@@ -341,18 +345,22 @@ func Load(path string) (*Config, error) {
 
 // resolveRelativePath expands a leading "~/" and makes a non-empty relative
 // path absolute against baseDir (normally the directory containing the config
-// file). This gives every consumer of pi.agent_dir the same path regardless of
-// the process working directory or worktree used at run time.
-func resolveRelativePath(path, baseDir string) string {
+// file). An empty path stays empty so unset pi.agent_dir keeps Pi's default.
+// This gives every consumer the same path regardless of the process working
+// directory used at run time.
+func resolveRelativePath(path, baseDir string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
 	path = expandHome(path)
-	if path == "" || filepath.IsAbs(path) {
-		return filepath.Clean(path)
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path), nil
 	}
 	absBase, err := filepath.Abs(baseDir)
 	if err != nil {
-		return filepath.Clean(path)
+		return "", fmt.Errorf("resolve relative path %q against %q: %w", path, baseDir, err)
 	}
-	return filepath.Join(absBase, path)
+	return filepath.Join(absBase, path), nil
 }
 
 // expandHome expands a leading "~/" in path to the current user's home

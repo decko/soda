@@ -147,8 +147,13 @@ pi:
 `agent_dir` is resolved once at config load: `~/` expands to the home
 directory, relative paths resolve against the directory containing `soda.yaml`,
 and the resulting absolute path is used by validate, doctor, the standalone Pi
-runner, and the sandbox adapter. When set, it must be an existing directory;
-`soda validate` and `soda doctor` reject missing or non-directory paths.
+runner, and the sandbox adapter; an unset or empty value stays unset and Pi uses
+its default agent directory. When set, it must be an existing directory;
+`soda validate` and `soda doctor` reject missing or non-directory paths, and a
+stat failure other than not-exist is reported as inaccessible. Only
+`pi.agent_dir` is config-relative: `pi.binary`, `pi.api_key_helper`, and
+`auth.api_key_helper` keep their existing working-directory behaviour, and bare
+`~` (without a slash) is not expanded.
 
 Pi is multi-provider: `provider` selects which provider `--model` is resolved
 against (it requires a model). Credentials are resolved in this order:

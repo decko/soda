@@ -215,36 +215,51 @@ func TestValidatePi(t *testing.T) {
 	})
 }
 
-func TestLoad_PiAgentDirRelativeToConfigFile(t *testing.T) {
+func TestLoad_PiAgentDirResolution(t *testing.T) {
 	dir := t.TempDir()
 	subdir := filepath.Join(dir, "project")
 	if err := os.MkdirAll(subdir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
-	path := filepath.Join(subdir, "soda.yaml")
-	content := "runner: pi\nmodel: m\npi:\n  agent_dir: ./pi-agent\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
+	absolute := filepath.Join(dir, "abs-agent")
+
+	tests := []struct {
+		name    string
+		agent   string
+		want    string
+		wantErr bool
+	}{
+		{name: "unset_stays_empty", agent: "", want: ""},
+		{name: "relative_resolves_against_config_dir", agent: "./pi-agent", want: filepath.Join(subdir, "pi-agent")},
+		{name: "relative_with_parent_segments", agent: "../shared/agent", want: filepath.Join(dir, "shared/agent")},
+		{name: "absolute_preserved", agent: absolute, want: absolute},
 	}
 
-	// Load from a different working directory to prove the relative path is
-	// anchored at the config file directory, not the process cwd.
-	oldwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldwd) })
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(subdir, "soda.yaml")
+			content := "runner: pi\nmodel: m\n"
+			if tt.agent != "" {
+				content += "pi:\n  agent_dir: " + tt.agent + "\n"
+			} else {
+				content += "pi:\n  provider: anthropic\n"
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
 
-	cfg, err := Load(path)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	want := filepath.Join(subdir, "pi-agent")
-	if cfg.Pi.AgentDir != want {
-		t.Errorf("Pi.AgentDir = %q, want %q", cfg.Pi.AgentDir, want)
+			// Load from a different working directory to prove relative paths
+			// are anchored at the config file directory, not the process cwd.
+			t.Chdir(t.TempDir())
+
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.Pi.AgentDir != tt.want {
+				t.Errorf("Pi.AgentDir = %q, want %q", cfg.Pi.AgentDir, tt.want)
+			}
+		})
 	}
 }
 
