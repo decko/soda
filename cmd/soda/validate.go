@@ -12,6 +12,7 @@ import (
 
 	"github.com/decko/soda/internal/config"
 	"github.com/decko/soda/internal/git"
+	"github.com/decko/soda/internal/pienv"
 	"github.com/decko/soda/internal/pipeline"
 	"github.com/decko/soda/internal/runner"
 	"github.com/decko/soda/internal/sandbox"
@@ -37,15 +38,17 @@ phase artifacts for a specific session.`,
 			}
 			session, _ := cmd.Flags().GetString("session")
 			pipelineName, _ := cmd.Flags().GetString("pipeline")
+			configOnly, _ := cmd.Flags().GetBool("config-only")
 			if session != "" {
 				return runValidateSession(cmd.OutOrStdout(), cfg, session, pipelineName)
 			}
-			return runValidate(cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg, pipelineName)
+			return runValidate(cmd.OutOrStdout(), cmd.ErrOrStderr(), cfg, pipelineName, configOnly)
 		},
 	}
 
 	cmd.Flags().String("pipeline", "", "pipeline name (default: phases.yaml)")
 	cmd.Flags().String("session", "", "ticket key to check schema version compatibility")
+	cmd.Flags().Bool("config-only", false, "skip environment presence checks (for secretless CI)")
 
 	return cmd
 }
@@ -70,8 +73,9 @@ func (v *validationResult) hasErrors() bool {
 
 // runValidate runs all validation stages in order and prints results.
 // Returns nil on success (exit 0), non-nil error on validation failure (exit 1).
-func runValidate(w io.Writer, errW io.Writer, cfg *config.Config, pipelineName string) error {
+func runValidate(w io.Writer, errW io.Writer, cfg *config.Config, pipelineName string, configOnly ...bool) error {
 	result := &validationResult{}
+	skipEnv := len(configOnly) > 0 && configOnly[0]
 
 	// Stage 1: Config is already loaded (loadConfig succeeded).
 	fmt.Fprintln(w, "✓ config: valid")
@@ -108,7 +112,7 @@ func runValidate(w io.Writer, errW io.Writer, cfg *config.Config, pipelineName s
 	validateRunner(w, result, cfg, exec.LookPath)
 
 	// Stage 9.5: Pi provider/credential configuration
-	validatePiConfig(w, result, cfg, os.Getenv, os.Stat)
+	validatePiConfigWithOptions(w, result, cfg, os.Getenv, os.Stat, validateOptions{configOnly: skipEnv})
 
 	// Stage 10: Sandbox wrapper binary
 	validateSandboxWrapper(w, result, cfg, sandbox.WrapperBinaryPath)
@@ -611,14 +615,27 @@ func validatePiConfig(
 	getenv func(string) string,
 	stat func(string) (os.FileInfo, error),
 ) {
+	validatePiConfigWithOptions(w, result, cfg, getenv, stat, validateOptions{})
+}
+
+type validateOptions struct {
+	configOnly bool
+}
+
+func validatePiConfigWithOptions(
+	w io.Writer,
+	result *validationResult,
+	cfg *config.Config,
+	getenv func(string) string,
+	stat func(string) (os.FileInfo, error),
+	opts validateOptions,
+) {
 	if cfg.Runner != "pi" {
 		fmt.Fprintln(w, "✓ pi: not selected")
 		return
 	}
 
-	if err := cfg.ValidatePi(); err != nil {
-		result.addError("%v", err)
-	}
+	validateErr := cfg.ValidatePi()
 
 	model := cfg.EffectivePiModel()
 	switch {
@@ -630,23 +647,52 @@ func validatePiConfig(
 		result.addWarning("pi: no provider or model configured — pi will use its own default model")
 	}
 
+	envName := cfg.Pi.EffectiveAPIKeyEnv()
+	envNameErr := config.ValidatePiEnvName(cfg.Pi.APIKeyEnv)
+	helper := cfg.Pi.EffectiveAPIKeyHelper()
+	helperErr := config.ValidatePiHelper(cfg.Pi.APIKeyHelper)
+	// ValidatePi already reports the first pi configuration error; dedupe
+	// field-level errors locally instead of changing validationResult globally.
+	seenErrors := map[string]bool{}
+	addPiError := func(err error) {
+		if err == nil || seenErrors[err.Error()] {
+			return
+		}
+		seenErrors[err.Error()] = true
+		result.addError("%v", err)
+	}
+	addPiError(validateErr)
+	addPiError(envNameErr)
+	addPiError(helperErr)
+
 	configuredKey := false
 	switch {
-	case cfg.Pi.APIKeyHelper != "":
-		info, err := stat(cfg.Pi.APIKeyHelper)
+	case validateErr != nil:
+		fmt.Fprintf(w, "✗ pi auth: %v\n", validateErr)
+	case envNameErr != nil:
+		fmt.Fprintf(w, "✗ pi auth: %v\n", envNameErr)
+	case helperErr != nil:
+		fmt.Fprintf(w, "✗ pi auth: %v\n", helperErr)
+	case helper != "":
+		info, err := stat(helper)
 		if err != nil {
-			result.addError("pi: api_key_helper %s is not accessible: %v", cfg.Pi.APIKeyHelper, err)
+			result.addError("pi: api_key_helper %s is not accessible: %v", helper, err)
 		} else if info.Mode()&0o111 == 0 || !info.Mode().IsRegular() {
-			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x %s)", cfg.Pi.APIKeyHelper, cfg.Pi.APIKeyHelper)
+			result.addError("pi: api_key_helper %s is not executable or not a regular file (chmod +x -- %s)", helper, pienv.ShellQuote(helper))
 		} else {
-			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", cfg.Pi.APIKeyHelper)
+			fmt.Fprintf(w, "✓ pi auth: api_key_helper %s\n", helper)
 			configuredKey = true
 		}
-	case cfg.Pi.APIKeyEnv != "":
-		if getenv(cfg.Pi.APIKeyEnv) == "" {
-			result.addWarning("pi: api_key_env %s is not set in this shell — export it before running soda", cfg.Pi.APIKeyEnv)
+	case envName != "":
+		if strings.TrimSpace(getenv(envName)) == "" {
+			if opts.configOnly {
+				fmt.Fprintf(w, "⚠ pi auth: api_key_env %s is not set in this shell (skipped by --config-only)\n", envName)
+				result.addWarning("pi: api_key_env %s is not set in this shell (skipped by --config-only)", envName)
+			} else {
+				result.addError("pi: api_key_env %s is not set, empty, or whitespace-only in this shell — %s", envName, pienv.EnvHint(envName))
+			}
 		} else {
-			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", cfg.Pi.APIKeyEnv)
+			fmt.Fprintf(w, "✓ pi auth: api_key_env %s (set)\n", envName)
 			configuredKey = true
 		}
 	default:

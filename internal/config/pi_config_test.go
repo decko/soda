@@ -75,6 +75,107 @@ func TestValidatePi(t *testing.T) {
 		}
 	})
 
+	t.Run("blank_env_name_is_an_error", func(t *testing.T) {
+		cfg := &Config{
+			Runner: "pi",
+			Model:  "claude-sonnet-4-6",
+			Pi:     PiConfig{APIKeyHelper: "/bin/key", APIKeyEnv: "  	 "},
+		}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "api_key_env is blank") {
+			t.Fatalf("expected blank api_key_env error, got %v", err)
+		}
+	})
+
+	t.Run("blank_env_name_is_an_error_without_model", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Pi: PiConfig{APIKeyEnv: "  	 "}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "api_key_env is blank") {
+			t.Fatalf("expected blank api_key_env error, got %v", err)
+		}
+	})
+
+	t.Run("padded_env_name_is_trimmed", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyEnv: "  KEY  "}}
+		if got := cfg.Pi.EffectiveAPIKeyEnv(); got != "KEY" {
+			t.Errorf("EffectiveAPIKeyEnv() = %q, want KEY", got)
+		}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("padded api_key_env should be trimmed and valid: %v", err)
+		}
+	})
+
+	t.Run("empty_env_name_is_unset", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Pi: PiConfig{APIKeyEnv: ""}}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("empty api_key_env means unset/ambient and must be valid: %v", err)
+		}
+	})
+
+	t.Run("env_name_allows_os_supported_characters", func(t *testing.T) {
+		for _, name := range []string{"a-b", "a.b", "1KEY", "KEYé"} {
+			cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyEnv: name}}
+			if err := cfg.ValidatePi(); err != nil {
+				t.Errorf("api_key_env %q should be accepted by the process environment: %v", name, err)
+			}
+		}
+	})
+
+	t.Run("env_name_rejects_equals", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyEnv: "KEY=abc"}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "not a valid environment variable name") {
+			t.Fatalf("expected invalid env-name error, got %v", err)
+		}
+		if strings.Contains(err.Error(), "KEY=abc") {
+			t.Fatalf("error echoed the configured value: %v", err)
+		}
+	})
+
+	t.Run("non_pi_runner_ignores_invalid_env_name", func(t *testing.T) {
+		cfg := &Config{Runner: "claude", Pi: PiConfig{APIKeyEnv: "MY KEY"}}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("non-pi runner must ignore invalid pi block: %v", err)
+		}
+	})
+
+	t.Run("invalid_env_name_is_an_error", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyEnv: "MY KEY"}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "not a valid environment variable name") {
+			t.Fatalf("expected invalid env-name error, got %v", err)
+		}
+		if strings.Contains(err.Error(), "MY KEY") {
+			t.Fatalf("error echoed the configured value: %v", err)
+		}
+	})
+
+	t.Run("mutual_exclusion_after_trimming", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyHelper: "  /bin/key  ", APIKeyEnv: "  KEY  "}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+			t.Fatalf("expected mutual-exclusion error after trimming, got %v", err)
+		}
+	})
+
+	t.Run("blank_helper_is_an_error", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyHelper: "  	 "}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "api_key_helper is blank") {
+			t.Fatalf("expected blank api_key_helper error, got %v", err)
+		}
+	})
+
+	t.Run("padded_helper_is_trimmed", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{APIKeyHelper: "  /bin/key  "}}
+		if got := cfg.Pi.EffectiveAPIKeyHelper(); got != "/bin/key" {
+			t.Errorf("EffectiveAPIKeyHelper() = %q, want /bin/key", got)
+		}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("padded api_key_helper should be trimmed and valid: %v", err)
+		}
+	})
+
 	t.Run("no_provider_or_model_is_allowed", func(t *testing.T) {
 		cfg := &Config{Runner: "pi"}
 		if err := cfg.ValidatePi(); err != nil {

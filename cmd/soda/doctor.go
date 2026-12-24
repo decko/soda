@@ -15,6 +15,7 @@ import (
 
 	"github.com/decko/soda/internal/claude"
 	"github.com/decko/soda/internal/config"
+	"github.com/decko/soda/internal/pienv"
 	"github.com/decko/soda/internal/runner"
 	"github.com/decko/soda/internal/sandbox"
 	"github.com/spf13/cobra"
@@ -1003,18 +1004,30 @@ func checkPiAuth(env *doctorEnv) checkResult {
 		binary = cfg.Pi.Binary
 	}
 
-	if cfg.Pi.APIKeyHelper != "" {
+	envName := cfg.Pi.EffectiveAPIKeyEnv()
+	helper := cfg.Pi.EffectiveAPIKeyHelper()
+	if err := cfg.ValidatePi(); err != nil {
+		return checkResult{
+			name:     name,
+			passed:   false,
+			required: true,
+			detail:   err.Error(),
+			fix:      "fix the pi block in soda.yaml",
+		}
+	}
+
+	if helper != "" {
 		statFn := env.Stat
 		if statFn == nil {
 			statFn = os.Stat
 		}
-		info, err := statFn(cfg.Pi.APIKeyHelper)
+		info, err := statFn(helper)
 		if err != nil {
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not accessible", cfg.Pi.APIKeyHelper),
+				detail:   fmt.Sprintf("api_key_helper %s is not accessible", helper),
 				fix:      "point pi.api_key_helper at an executable that prints the API key",
 			}
 		}
@@ -1023,33 +1036,33 @@ func checkPiAuth(env *doctorEnv) checkResult {
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", cfg.Pi.APIKeyHelper),
-				fix:      fmt.Sprintf("chmod +x %s", cfg.Pi.APIKeyHelper),
+				detail:   fmt.Sprintf("api_key_helper %s is not executable or not a regular file", helper),
+				fix:      fmt.Sprintf("chmod +x -- %s", pienv.ShellQuote(helper)),
 			}
 		}
 		return checkResult{
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_helper configured: %s%s", cfg.Pi.APIKeyHelper, piAuthOverrideNote(env, cfg)),
+			detail:   fmt.Sprintf("api_key_helper configured: %s%s", helper, piAuthOverrideNote(env, cfg)),
 		}
 	}
 
-	if cfg.Pi.APIKeyEnv != "" {
-		if env.getenv(cfg.Pi.APIKeyEnv) == "" {
+	if envName != "" {
+		if strings.TrimSpace(env.getenv(envName)) == "" {
 			return checkResult{
 				name:     name,
 				passed:   false,
 				required: true,
-				detail:   fmt.Sprintf("pi.api_key_env %s is not set", cfg.Pi.APIKeyEnv),
-				fix:      fmt.Sprintf("export %s=... before running soda", cfg.Pi.APIKeyEnv),
+				detail:   fmt.Sprintf("pi.api_key_env %s is not set, empty, or whitespace-only", envName),
+				fix:      pienv.EnvHint(envName),
 			}
 		}
 		return checkResult{
 			name:     name,
 			passed:   true,
 			required: true,
-			detail:   fmt.Sprintf("api_key_env %s is set%s", cfg.Pi.APIKeyEnv, piAuthOverrideNote(env, cfg)),
+			detail:   fmt.Sprintf("api_key_env %s is set%s", envName, piAuthOverrideNote(env, cfg)),
 		}
 	}
 
