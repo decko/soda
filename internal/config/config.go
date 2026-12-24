@@ -418,6 +418,18 @@ func ValidatePiHelper(raw string) error {
 	return pienv.ValidateHelper(raw)
 }
 
+func validatePiEnv(env map[string]string) error {
+	for key, value := range env {
+		if key == "" || strings.ContainsAny(key, "=\x00") {
+			return fmt.Errorf("pi: env key %q is invalid; use a name without '=' or NUL", key)
+		}
+		if strings.ContainsRune(value, '\x00') {
+			return fmt.Errorf("pi: env value for %s contains a NUL byte", key)
+		}
+	}
+	return nil
+}
+
 // ValidatePi checks the pi block for internal consistency. It returns nil
 // unless runner is "pi", so a leftover pi block cannot break other runners.
 //
@@ -428,6 +440,9 @@ func (c *Config) ValidatePi() error {
 		return nil
 	}
 
+	if err := validatePiEnv(c.Pi.Env); err != nil {
+		return err
+	}
 	if err := ValidatePiEnvName(c.Pi.APIKeyEnv); err != nil {
 		return err
 	}

@@ -55,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`soda doctor` Pi auth check** — the delegated `pi auth check` now runs with
+  `pi.env` merged into the child environment, so providers configured through
+  `pi.env` no longer fail doctor while working at runtime.
 - **Pi `agent_dir` resolution** — relative `pi.agent_dir` paths now resolve
   against the config file directory at load time, so validate, doctor, the
   standalone runner, and the sandbox adapter use the same absolute path; an

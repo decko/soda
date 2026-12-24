@@ -192,6 +192,29 @@ func TestValidatePi(t *testing.T) {
 		}
 	})
 
+	t.Run("invalid_env_key_is_an_error", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{Env: map[string]string{"A=B": "v"}}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "env key") {
+			t.Fatalf("expected invalid-env-key error, got %v", err)
+		}
+	})
+
+	t.Run("env_value_with_nul_is_an_error", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{Env: map[string]string{"KEY": "a\x00b"}}}
+		err := cfg.ValidatePi()
+		if err == nil || !strings.Contains(err.Error(), "NUL") {
+			t.Fatalf("expected NUL-env-value error, got %v", err)
+		}
+	})
+
+	t.Run("valid_env_map_is_allowed", func(t *testing.T) {
+		cfg := &Config{Runner: "pi", Model: "m", Pi: PiConfig{Env: map[string]string{"KEY": "", "OTHER": "value"}}}
+		if err := cfg.ValidatePi(); err != nil {
+			t.Errorf("unexpected error: %v", err)
+		}
+	})
+
 	t.Run("sandbox_proxy_is_rejected", func(t *testing.T) {
 		cfg := &Config{
 			Runner:  "pi",
