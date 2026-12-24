@@ -29,7 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking — Pi `agent_dir` validation** — a configured missing or
   non-directory `pi.agent_dir` is now an error in `soda validate` (missing was
   previously a warning) and fails `soda doctor`; create the directory or unset
-  `pi.agent_dir` to use Pi's default.
+  `pi.agent_dir` to use Pi's default. Relative `pi.agent_dir` values now resolve
+  beside `soda.yaml` instead of the process cwd; use an absolute path to keep
+  the old location.
 - **Breaking — Pi `api_key_env` validation** — `soda validate` now reports an
   unset, empty, or whitespace-only `pi.api_key_env` variable as an error instead
   of a warning, matching run start; a non-empty but whitespace-only variable

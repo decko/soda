@@ -1031,7 +1031,7 @@ func checkPiAuth(env *doctorEnv) checkResult {
 					passed:   false,
 					required: true,
 					detail:   fmt.Sprintf("pi.agent_dir %s does not exist", cfg.Pi.AgentDir),
-					fix:      fmt.Sprintf("create it with: mkdir -p %s", pienv.ShellQuote(cfg.Pi.AgentDir)),
+					fix:      fmt.Sprintf("create it with: mkdir -p -m 700 %s, then: pi auth login <provider> --agent-dir %s", pienv.ShellQuote(cfg.Pi.AgentDir), pienv.ShellQuote(cfg.Pi.AgentDir)),
 				}
 			}
 			return checkResult{

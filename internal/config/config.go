@@ -349,10 +349,14 @@ func Load(path string) (*Config, error) {
 // This gives every consumer the same path regardless of the process working
 // directory used at run time.
 func resolveRelativePath(path, baseDir string) (string, error) {
+	path = strings.TrimSpace(path)
 	if path == "" {
 		return "", nil
 	}
 	path = expandHome(path)
+	if strings.HasPrefix(path, "~") {
+		return "", fmt.Errorf("cannot expand %q: only ~/ is supported", path)
+	}
 	if filepath.IsAbs(path) {
 		return filepath.Clean(path), nil
 	}

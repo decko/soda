@@ -718,7 +718,7 @@ func validatePiConfigWithOptions(
 		info, err := stat(cfg.Pi.AgentDir)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
-				result.addError("pi: agent_dir %s does not exist — create it with: mkdir -p %s", cfg.Pi.AgentDir, pienv.ShellQuote(cfg.Pi.AgentDir))
+				result.addError("pi: agent_dir %s does not exist — create it with: mkdir -p -m 700 %s, then: pi auth login <provider> --agent-dir %s", cfg.Pi.AgentDir, pienv.ShellQuote(cfg.Pi.AgentDir), pienv.ShellQuote(cfg.Pi.AgentDir))
 			} else {
 				result.addError("pi: agent_dir %s is not accessible: %v", cfg.Pi.AgentDir, err)
 			}
