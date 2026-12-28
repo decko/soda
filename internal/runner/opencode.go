@@ -219,13 +219,13 @@ func (r *OpencodeRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, err
 	// always revert the worktree when the budget is blown, even if the
 	// stdout scanner also failed (e.g., line exceeded 1MB buffer).
 	if budgetExceeded {
-		// Let the killed process group finish before reverting, so a tool
-		// child cannot write into the worktree after the revert runs.
+		// Let the killed command exit before reverting so it cannot write
+		// into the worktree after the revert runs.
 		cmd.Wait()
 		if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
-				Err:    fmt.Errorf("opencode runner: budget exceeded ($%.2f >= $%.2f); %w: %w", costAccumulator, opts.MaxBudgetUSD, ErrRevertFailed, revertErr),
+				Err:    fmt.Errorf("opencode runner: budget exceeded ($%.2f >= $%.2f); %w", costAccumulator, opts.MaxBudgetUSD, revertErr),
 			}
 		}
 		return nil, &TransientError{
@@ -251,7 +251,7 @@ func (r *OpencodeRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, err
 			if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 				return nil, &TransientError{
 					Reason: "budget_exceeded",
-					Err:    fmt.Errorf("opencode runner: budget exceeded; %w: %w", ErrRevertFailed, revertErr),
+					Err:    fmt.Errorf("opencode runner: budget exceeded; %w", revertErr),
 				}
 			}
 			return nil, &TransientError{

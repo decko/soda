@@ -1069,6 +1069,14 @@ func newLinkedWorktreeRepo(t *testing.T, files map[string]string) string {
 	runGit("commit", "-m", "init")
 	wt := filepath.Join(base, "wt")
 	runGit("worktree", "add", wt)
+	gitDirCmd := exec.Command("git", "-C", wt, "rev-parse", "--absolute-git-dir")
+	gitDirOut, err := gitDirCmd.Output()
+	if err != nil {
+		t.Fatalf("rev-parse worktree git dir: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(strings.TrimSpace(string(gitDirOut)), "soda-managed"), []byte("managed by soda\n"), 0o644); err != nil {
+		t.Fatalf("mark worktree managed: %v", err)
+	}
 	return wt
 }
 
@@ -1138,6 +1146,10 @@ func TestRevertWorktree(t *testing.T) {
 		_ = exec.Command("git", "-C", dir, "worktree", "remove", "--force", ".worktrees/wt").Run()
 	})
 	nestedWorktree := filepath.Join(dir, ".worktrees", "wt", "file.txt")
+	plainWorktreesFile := filepath.Join(dir, ".worktrees", "keep.txt")
+	if err := os.WriteFile(plainWorktreesFile, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write .worktrees file: %v", err)
+	}
 	nestedRepo := filepath.Join(dir, "nested-repo")
 	if err := os.MkdirAll(nestedRepo, 0o755); err != nil {
 		t.Fatalf("mkdir nested repo: %v", err)
@@ -1190,6 +1202,7 @@ func TestRevertWorktree(t *testing.T) {
 		{"ignored file", ignoredFile, "keep me"},
 		{"soda state", sodaState, "{}"},
 		{"nested worktree file", nestedWorktree, "original"},
+		{"plain .worktrees file", plainWorktreesFile, "keep"},
 	} {
 		got, err := os.ReadFile(tc.path)
 		if err != nil || string(got) != tc.want {
@@ -1270,8 +1283,8 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
 			t.Fatalf("modify file: %v", err)
 		}
-		if err := revertWorktree(sub); err == nil {
-			t.Fatal("subdirectory workDir: err = nil, want root mismatch error")
+		if err := revertWorktree(sub); err == nil || !errors.Is(err, ErrRevertFailed) {
+			t.Fatalf("subdirectory workDir: err = %v, want ErrRevertFailed", err)
 		}
 		got, err := os.ReadFile(filepath.Join(dir, "file.txt"))
 		if err != nil {
@@ -1282,7 +1295,35 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("main_checkout_is_rejected", func(t *testing.T) {
+	t.Run("unmanaged_linked_worktree_skips_clean", func(t *testing.T) {
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
+		gitDirCmd := exec.Command("git", "-C", dir, "rev-parse", "--absolute-git-dir")
+		gitDirOut, err := gitDirCmd.Output()
+		if err != nil {
+			t.Fatalf("rev-parse git dir: %v", err)
+		}
+		if err := os.Remove(filepath.Join(strings.TrimSpace(string(gitDirOut)), "soda-managed")); err != nil {
+			t.Fatalf("remove marker: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
+			t.Fatalf("modify file: %v", err)
+		}
+		untracked := filepath.Join(dir, "user-notes.txt")
+		if err := os.WriteFile(untracked, []byte("mine"), 0o644); err != nil {
+			t.Fatalf("write untracked: %v", err)
+		}
+		if err := revertWorktree(dir); err != nil {
+			t.Fatalf("unmanaged worktree revert: %v", err)
+		}
+		if _, statErr := os.Stat(untracked); statErr != nil {
+			t.Errorf("untracked file removed from unmanaged worktree: %v", statErr)
+		}
+		if got, readErr := os.ReadFile(filepath.Join(dir, "file.txt")); readErr != nil || string(got) != "original" {
+			t.Errorf("file.txt = %q (err=%v), want tracked reset to original", got, readErr)
+		}
+	})
+
+	t.Run("main_checkout_reverts_tracked_only", func(t *testing.T) {
 		dir := initRepo(t)
 		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
 			t.Fatalf("modify file: %v", err)
@@ -1291,15 +1332,14 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		if err := os.WriteFile(untracked, []byte("mine"), 0o644); err != nil {
 			t.Fatalf("write untracked: %v", err)
 		}
-		err := revertWorktree(dir)
-		if err == nil || !errors.Is(err, ErrRevertFailed) {
-			t.Fatalf("main checkout: err = %v, want ErrRevertFailed", err)
+		if err := revertWorktree(dir); err != nil {
+			t.Fatalf("main checkout revert: %v", err)
 		}
 		if _, statErr := os.Stat(untracked); statErr != nil {
 			t.Errorf("pre-existing untracked file removed from main checkout: %v", statErr)
 		}
-		if got, readErr := os.ReadFile(filepath.Join(dir, "file.txt")); readErr != nil || string(got) != "modified" {
-			t.Errorf("file.txt = %q (err=%v), want untouched on rejected main checkout", got, readErr)
+		if got, readErr := os.ReadFile(filepath.Join(dir, "file.txt")); readErr != nil || string(got) != "original" {
+			t.Errorf("file.txt = %q (err=%v), want tracked reset to original", got, readErr)
 		}
 	})
 
@@ -1323,6 +1363,9 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		if err == nil {
 			t.Fatal("clean failure: err = nil, want error")
 		}
+		if !errors.Is(err, ErrRevertFailed) {
+			t.Errorf("err = %v, want ErrRevertFailed", err)
+		}
 		if !strings.Contains(err.Error(), "git clean -fd") || !strings.Contains(err.Error(), "shim clean failure") {
 			t.Errorf("err = %v, want clean command failure with stderr", err)
 		}
@@ -1331,6 +1374,81 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		}
 		if _, statErr := os.Stat(untracked); statErr != nil {
 			t.Errorf("untracked file removed despite clean failure: %v", statErr)
+		}
+	})
+
+	t.Run("reset_failure_is_returned", func(t *testing.T) {
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
+			t.Fatalf("modify file: %v", err)
+		}
+		untracked := filepath.Join(dir, "agent.tmp")
+		if err := os.WriteFile(untracked, []byte("scratch"), 0o644); err != nil {
+			t.Fatalf("write untracked: %v", err)
+		}
+		shimDir := t.TempDir()
+		shim := filepath.Join(shimDir, "git")
+		script := fmt.Sprintf("#!/bin/sh\nfor a in \"$@\"; do if [ \"$a\" = \"--hard\" ]; then echo 'shim reset failure' >&2; exit 1; fi; done\nexec %q \"$@\"\n", gitPath)
+		if err := os.WriteFile(shim, []byte(script), 0o755); err != nil {
+			t.Fatalf("write git shim: %v", err)
+		}
+		t.Setenv("PATH", shimDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+		err := revertWorktree(dir)
+		if err == nil || !errors.Is(err, ErrRevertFailed) || !strings.Contains(err.Error(), "git reset --hard HEAD") {
+			t.Fatalf("reset failure: err = %v, want ErrRevertFailed naming reset", err)
+		}
+		if _, statErr := os.Stat(untracked); statErr != nil {
+			t.Errorf("untracked file removed despite reset failure: %v", statErr)
+		}
+	})
+
+	t.Run("global_excludes_preserved", func(t *testing.T) {
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
+		home := t.TempDir()
+		excludes := filepath.Join(home, "global-ignore")
+		if err := os.WriteFile(excludes, []byte("secret.env\n"), 0o644); err != nil {
+			t.Fatalf("write global excludes: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(home, ".gitconfig"), []byte("[core]\n	excludesFile = "+excludes+"\n"), 0o644); err != nil {
+			t.Fatalf("write gitconfig: %v", err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+		secret := filepath.Join(dir, "secret.env")
+		if err := os.WriteFile(secret, []byte("token"), 0o644); err != nil {
+			t.Fatalf("write ignored file: %v", err)
+		}
+		if err := revertWorktree(dir); err != nil {
+			t.Fatalf("revertWorktree: %v", err)
+		}
+		if _, statErr := os.Stat(secret); statErr != nil {
+			t.Errorf("globally ignored file deleted by revert: %v", statErr)
+		}
+	})
+
+	t.Run("checkout_filters_are_neutralized", func(t *testing.T) {
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
+		sentinel := filepath.Join(t.TempDir(), "smudge-ran")
+		for _, args := range [][]string{
+			{"config", "filter.evil.smudge", "touch " + sentinel},
+			{"config", "filter.evil.clean", "cat"},
+		} {
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("file.txt filter=evil\n"), 0o644); err != nil {
+			t.Fatalf("write gitattributes: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
+			t.Fatalf("modify file: %v", err)
+		}
+		if err := revertWorktree(dir); err != nil {
+			t.Fatalf("revertWorktree: %v", err)
+		}
+		if _, err := os.Stat(sentinel); err == nil {
+			t.Error("checkout smudge filter executed during revert")
 		}
 	})
 
@@ -1373,7 +1491,7 @@ func TestBudgetEnforcement(t *testing.T) {
 	script := "#!/bin/sh\n" +
 		": > artifact.tmp\n" +
 		"mkdir -p nested && : > nested/deep.txt\n" +
-		": echo junk >> \"$SODA_TEST_OUTSIDE\"\n" +
+		"echo junk >> \"$SODA_TEST_OUTSIDE\"\n" +
 		`echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"{\"ok\":true}"}],"usage":{"input":100,"output":50,"cost":{"total":99.99}},"stopReason":"stop"}}'` + "\n"
 	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake pi: %v", err)
@@ -1436,8 +1554,8 @@ func TestBudgetEnforcement(t *testing.T) {
 	if got, err := os.ReadFile(statePath); err != nil || string(got) != "sentinel" {
 		t.Errorf(".soda state after budget abort = %q (err=%v), want preserved pre-run sentinel", got, err)
 	}
-	if got, err := os.ReadFile(outsideFile); err != nil || !strings.HasPrefix(string(got), "outside-original") {
-		t.Errorf("file outside the worktree = %q (err=%v), want preserved", got, err)
+	if got, err := os.ReadFile(outsideFile); err != nil || string(got) != "outside-originaljunk\n" {
+		t.Errorf("file outside the worktree = %q (err=%v), want appended outside-originaljunk", got, err)
 	}
 }
 
