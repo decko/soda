@@ -225,7 +225,7 @@ func (r *OpencodeRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, err
 		if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
-				Err:    fmt.Errorf("opencode runner: budget exceeded ($%.2f >= $%.2f); worktree revert failed: %w", costAccumulator, opts.MaxBudgetUSD, revertErr),
+				Err:    fmt.Errorf("opencode runner: budget exceeded ($%.2f >= $%.2f); %w: %w", costAccumulator, opts.MaxBudgetUSD, ErrRevertFailed, revertErr),
 			}
 		}
 		return nil, &TransientError{
@@ -251,7 +251,7 @@ func (r *OpencodeRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, err
 			if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 				return nil, &TransientError{
 					Reason: "budget_exceeded",
-					Err:    fmt.Errorf("opencode runner: budget exceeded; worktree revert failed: %w", revertErr),
+					Err:    fmt.Errorf("opencode runner: budget exceeded; %w: %w", ErrRevertFailed, revertErr),
 				}
 			}
 			return nil, &TransientError{

@@ -253,7 +253,7 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 		if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
-				Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f); worktree revert failed: %w", costAccumulator, opts.MaxBudgetUSD, revertErr),
+				Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f); %w: %w", costAccumulator, opts.MaxBudgetUSD, ErrRevertFailed, revertErr),
 			}
 		}
 		return nil, &TransientError{
@@ -279,7 +279,7 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
 				return nil, &TransientError{
 					Reason: "budget_exceeded",
-					Err:    fmt.Errorf("pi runner: budget exceeded; worktree revert failed: %w", revertErr),
+					Err:    fmt.Errorf("pi runner: budget exceeded; %w: %w", ErrRevertFailed, revertErr),
 				}
 			}
 			return nil, &TransientError{
@@ -443,6 +443,11 @@ func credentialsHint(settings PiSettings) string {
 	return fmt.Sprintf("no API key available for provider %q; set pi.api_key_helper or pi.api_key_env in soda.yaml, export the provider's API key, or run: pi auth login %s", provider, provider)
 }
 
+// ErrRevertFailed marks a budget-abort error whose worktree revert did not
+// complete cleanly. Callers can test errors.Is(err, ErrRevertFailed) to tell it
+// apart from a clean budget abort.
+var ErrRevertFailed = errors.New("worktree revert failed")
+
 // revertWorktree discards agent changes in a managed worktree after a budget
 // overrun: tracked and staged changes are reset to HEAD, then untracked
 // files/directories inside workDir are removed with git clean -fd. Ignored
@@ -454,12 +459,10 @@ func credentialsHint(settings PiSettings) string {
 // fails.
 func revertWorktree(workDir string) error {
 	if workDir == "" {
-		return nil
+		return fmt.Errorf("%w: workDir is empty", ErrRevertFailed)
 	}
 	env := gitRevertEnv()
-	topCmd := exec.Command("git", "rev-parse", "--show-toplevel")
-	topCmd.Dir = workDir
-	topCmd.Env = env
+	topCmd := gitRevertCommand(workDir, env, "rev-parse", "--show-toplevel")
 	topOut, err := topCmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git rev-parse --show-toplevel: %w: %s", err, strings.TrimSpace(string(topOut)))
@@ -471,21 +474,15 @@ func revertWorktree(workDir string) error {
 	// protected paths such as a staged .soda/state.json. After this mixed
 	// reset the index matches HEAD, so the hard reset only restores tracked
 	// files and leaves untracked protected paths to the clean exclusions.
-	unstage := exec.Command("git", "reset", "-q", "HEAD", "--", ".")
-	unstage.Dir = workDir
-	unstage.Env = env
+	unstage := gitRevertCommand(workDir, env, "reset", "-q", "HEAD", "--", ".")
 	if out, err := unstage.CombinedOutput(); err != nil {
 		return fmt.Errorf("git reset HEAD -- .: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	reset := exec.Command("git", "reset", "--hard", "HEAD")
-	reset.Dir = workDir
-	reset.Env = env
+	reset := gitRevertCommand(workDir, env, "reset", "--hard", "HEAD")
 	if out, err := reset.CombinedOutput(); err != nil {
 		return fmt.Errorf("git reset --hard HEAD: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	clean := exec.Command("git", "clean", "-fd", "-e", "/.soda", "-e", "/.worktrees", "--", ".")
-	clean.Dir = workDir
-	clean.Env = env
+	clean := gitRevertCommand(workDir, env, "clean", "-fd", "-e", "/.soda", "-e", "/.worktrees", "--", ".")
 	out, err := clean.CombinedOutput()
 	message := strings.TrimSpace(string(out))
 	if message != "" {
@@ -495,6 +492,22 @@ func revertWorktree(workDir string) error {
 		return fmt.Errorf("git clean -fd: %w: %s", err, message)
 	}
 	return nil
+}
+
+// gitRevertCommand builds a git command for the revert path with hardening
+// flags so agent-writable repo config cannot run hooks or exclude sources
+// during cleanup.
+func gitRevertCommand(dir string, env []string, args ...string) *exec.Cmd {
+	base := []string{
+		"--no-optional-locks",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.excludesFile=/dev/null",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return cmd
 }
 
 // gitRevertEnv returns the environment without GIT_* variables so an inherited
@@ -515,6 +528,11 @@ func gitRevertEnv() []string {
 // sameWorktreeRoot reports whether workDir and topLevel name the same
 // directory after making both absolute and resolving symlinks.
 func sameWorktreeRoot(workDir, topLevel string) bool {
+	if wdInfo, err := os.Stat(workDir); err == nil {
+		if topInfo, err := os.Stat(topLevel); err == nil && os.SameFile(wdInfo, topInfo) {
+			return true
+		}
+	}
 	canon := func(p string) string {
 		abs, err := filepath.Abs(p)
 		if err != nil {

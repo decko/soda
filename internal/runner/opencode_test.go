@@ -719,6 +719,40 @@ func TestOpencodeBudgetEnforcement(t *testing.T) {
 	}
 }
 
+func TestOpencodeBudgetRevertFailureIsReported(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available")
+	}
+	binDir := t.TempDir()
+	fakeOpencode := filepath.Join(binDir, "opencode")
+	script := "#!/bin/sh\n" +
+		`echo '{"type":"done","usage":{"input_tokens":100,"output_tokens":50},"cost_usd":99.99}'` + "\n" +
+		`echo '{"type":"result","result":{"ok":true}}'` + "\n"
+	if err := os.WriteFile(fakeOpencode, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake opencode: %v", err)
+	}
+	workDir := t.TempDir()
+	ocRunner, err := NewOpencodeRunner(fakeOpencode, "test-model", workDir)
+	if err != nil {
+		t.Fatalf("NewOpencodeRunner: %v", err)
+	}
+	_, runErr := ocRunner.Run(context.Background(), RunOpts{
+		MaxBudgetUSD: 0.01,
+		WorkDir:      workDir,
+		Phase:        "implement",
+	})
+	var te *TransientError
+	if !errors.As(runErr, &te) || te.Reason != "budget_exceeded" {
+		t.Fatalf("expected budget_exceeded TransientError, got %T: %v", runErr, runErr)
+	}
+	if !errors.Is(runErr, ErrRevertFailed) {
+		t.Errorf("errors.Is(runErr, ErrRevertFailed) = false: %v", runErr)
+	}
+	if !strings.Contains(runErr.Error(), "worktree revert failed") {
+		t.Errorf("err = %v, want revert failure in message", runErr)
+	}
+}
+
 func TestBuildOpencodeEnv(t *testing.T) {
 	t.Run("sets_home_to_workdir", func(t *testing.T) {
 		opts := RunOpts{WorkDir: "/test/workdir"}
