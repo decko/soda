@@ -1036,44 +1036,55 @@ func TestPiLimitedBuffer(t *testing.T) {
 	})
 }
 
+// newLinkedWorktreeRepo creates a committed repository plus a linked worktree
+// containing the given files, returning the worktree path.
+func newLinkedWorktreeRepo(t *testing.T, files map[string]string) string {
+	t.Helper()
+	base := t.TempDir()
+	main := filepath.Join(base, "main")
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatalf("mkdir main: %v", err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = main
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init")
+	runGit("config", "user.email", "test@example.com")
+	runGit("config", "user.name", "Test")
+	for name, content := range files {
+		full := filepath.Join(main, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatalf("mkdir for %s: %v", name, err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "init")
+	wt := filepath.Join(base, "wt")
+	runGit("worktree", "add", wt)
+	return wt
+}
+
 func TestRevertWorktree(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not available")
 	}
 
-	dir := t.TempDir()
-
-	for _, args := range [][]string{
-		{"init"},
-		{"config", "user.email", "test@example.com"},
-		{"config", "user.name", "Test"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
-
+	dir := newLinkedWorktreeRepo(t, map[string]string{
+		"file.txt":   "original",
+		"staged.txt": "staged-original",
+		".gitignore": "ignored.log\n",
+	})
 	testFile := filepath.Join(dir, "file.txt")
 	stagedFile := filepath.Join(dir, "staged.txt")
 	ignoredFile := filepath.Join(dir, "ignored.log")
-	if err := os.WriteFile(testFile, []byte("original"), 0o644); err != nil {
-		t.Fatalf("write file: %v", err)
-	}
-	if err := os.WriteFile(stagedFile, []byte("staged-original"), 0o644); err != nil {
-		t.Fatalf("write staged file: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("ignored.log\n"), 0o644); err != nil {
-		t.Fatalf("write gitignore: %v", err)
-	}
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = dir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 
 	if err := os.WriteFile(testFile, []byte("modified"), 0o644); err != nil {
 		t.Fatalf("modify file: %v", err)
@@ -1120,7 +1131,7 @@ func TestRevertWorktree(t *testing.T) {
 	if out, err := exec.Command("git", "-C", dir, "add", "-f", "ignored.log").CombinedOutput(); err != nil {
 		t.Fatalf("stage ignored file: %v\n%s", err, out)
 	}
-	if out, err := exec.Command("git", "-C", dir, "worktree", "add", ".worktrees/wt").CombinedOutput(); err != nil {
+	if out, err := exec.Command("git", "-C", dir, "worktree", "add", "-b", "nested-wt", ".worktrees/wt").CombinedOutput(); err != nil {
 		t.Fatalf("git worktree add: %v\n%s", err, out)
 	}
 	t.Cleanup(func() {
@@ -1271,8 +1282,29 @@ func TestRevertWorktreeErrors(t *testing.T) {
 		}
 	})
 
-	t.Run("clean_failure_is_returned", func(t *testing.T) {
+	t.Run("main_checkout_is_rejected", func(t *testing.T) {
 		dir := initRepo(t)
+		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
+			t.Fatalf("modify file: %v", err)
+		}
+		untracked := filepath.Join(dir, "user-notes.txt")
+		if err := os.WriteFile(untracked, []byte("mine"), 0o644); err != nil {
+			t.Fatalf("write untracked: %v", err)
+		}
+		err := revertWorktree(dir)
+		if err == nil || !errors.Is(err, ErrRevertFailed) {
+			t.Fatalf("main checkout: err = %v, want ErrRevertFailed", err)
+		}
+		if _, statErr := os.Stat(untracked); statErr != nil {
+			t.Errorf("pre-existing untracked file removed from main checkout: %v", statErr)
+		}
+		if got, readErr := os.ReadFile(filepath.Join(dir, "file.txt")); readErr != nil || string(got) != "modified" {
+			t.Errorf("file.txt = %q (err=%v), want untouched on rejected main checkout", got, readErr)
+		}
+	})
+
+	t.Run("clean_failure_is_returned", func(t *testing.T) {
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
 		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
 			t.Fatalf("modify file: %v", err)
 		}
@@ -1303,7 +1335,7 @@ func TestRevertWorktreeErrors(t *testing.T) {
 	})
 
 	t.Run("inherited_git_env_is_ignored", func(t *testing.T) {
-		dir := initRepo(t)
+		dir := newLinkedWorktreeRepo(t, map[string]string{"file.txt": "original"})
 		other := initRepo(t)
 		if err := os.WriteFile(filepath.Join(dir, "file.txt"), []byte("modified"), 0o644); err != nil {
 			t.Fatalf("modify workdir file: %v", err)
@@ -1353,29 +1385,8 @@ func TestBudgetEnforcement(t *testing.T) {
 	}
 	t.Setenv("SODA_TEST_OUTSIDE", outsideFile)
 
-	workDir := t.TempDir()
-	for _, args := range [][]string{
-		{"init"},
-		{"config", "user.email", "test@example.com"},
-		{"config", "user.name", "Test"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = workDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	workDir := newLinkedWorktreeRepo(t, map[string]string{"output.txt": "clean"})
 	agentFile := filepath.Join(workDir, "output.txt")
-	if err := os.WriteFile(agentFile, []byte("clean"), 0o644); err != nil {
-		t.Fatalf("write agent file: %v", err)
-	}
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = workDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 	if err := os.WriteFile(agentFile, []byte("dirty"), 0o644); err != nil {
 		t.Fatalf("dirty agent file: %v", err)
 	}

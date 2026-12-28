@@ -653,30 +653,9 @@ func TestOpencodeBudgetEnforcement(t *testing.T) {
 		t.Fatalf("write fake opencode: %v", err)
 	}
 
-	// Create a git worktree with a committed file.
-	workDir := t.TempDir()
-	for _, args := range [][]string{
-		{"init"},
-		{"config", "user.email", "test@example.com"},
-		{"config", "user.name", "Test"},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = workDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
+	// Create a linked worktree with a committed file.
+	workDir := newLinkedWorktreeRepo(t, map[string]string{"output.txt": "clean"})
 	agentFile := filepath.Join(workDir, "output.txt")
-	if err := os.WriteFile(agentFile, []byte("clean"), 0o644); err != nil {
-		t.Fatalf("write agent file: %v", err)
-	}
-	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = workDir
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-	}
 	// Simulate agent modifying a file before budget exceeded.
 	if err := os.WriteFile(agentFile, []byte("dirty"), 0o644); err != nil {
 		t.Fatalf("dirty agent file: %v", err)

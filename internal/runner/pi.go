@@ -453,22 +453,45 @@ var ErrRevertFailed = errors.New("worktree revert failed")
 // files/directories inside workDir are removed with git clean -fd. Ignored
 // files and the worktree root's .soda and .worktrees directories are preserved;
 // nested git repositories are left in place by git clean. workDir must be the
-// top level of a committed, soda-managed worktree, which is agent-exclusive:
-// pre-existing untracked files are not preserved unless ignored. Errors are
-// returned so callers can report a partial revert; clean is skipped when reset
-// fails.
+// top level of a committed, linked (soda-managed) worktree: main checkouts are
+// refused so pre-existing untracked files there are never deleted. Inside a
+// linked worktree the agent is exclusive, so untracked files not ignored or
+// excluded are removed. Errors are returned so callers can report a partial
+// revert; clean is skipped when reset fails.
 func revertWorktree(workDir string) error {
 	if workDir == "" {
 		return fmt.Errorf("%w: workDir is empty", ErrRevertFailed)
 	}
 	env := gitRevertEnv()
 	topCmd := gitRevertCommand(workDir, env, "rev-parse", "--show-toplevel")
-	topOut, err := topCmd.CombinedOutput()
+	topOut, err := topCmd.Output()
 	if err != nil {
-		return fmt.Errorf("git rev-parse --show-toplevel: %w: %s", err, strings.TrimSpace(string(topOut)))
+		return fmt.Errorf("git rev-parse --show-toplevel: %w", err)
 	}
-	if top := strings.TrimSpace(string(topOut)); !sameWorktreeRoot(workDir, top) {
+	top := strings.TrimSuffix(string(topOut), "\n")
+	if !sameWorktreeRoot(workDir, top) {
 		return fmt.Errorf("worktree %q is not the repository root %q", workDir, top)
+	}
+	// Only a linked worktree is soda-managed and disposable. Refuse to delete
+	// untracked files in a user's main checkout, where they may predate the run.
+	gitDirOut, err := gitRevertCommand(workDir, env, "rev-parse", "--git-dir").Output()
+	if err != nil {
+		return fmt.Errorf("git rev-parse --git-dir: %w", err)
+	}
+	commonOut, err := gitRevertCommand(workDir, env, "rev-parse", "--git-common-dir").Output()
+	if err != nil {
+		return fmt.Errorf("git rev-parse --git-common-dir: %w", err)
+	}
+	gitDir := strings.TrimSuffix(string(gitDirOut), "\n")
+	commonDir := strings.TrimSuffix(string(commonOut), "\n")
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(workDir, gitDir)
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(workDir, commonDir)
+	}
+	if sameWorktreeRoot(gitDir, commonDir) {
+		return fmt.Errorf("%w: %q is not a linked worktree; refusing untracked cleanup in a main checkout", ErrRevertFailed, workDir)
 	}
 	// Unstage first: a hard reset deletes staged-new files outright, including
 	// protected paths such as a staged .soda/state.json. After this mixed
@@ -482,14 +505,14 @@ func revertWorktree(workDir string) error {
 	if out, err := reset.CombinedOutput(); err != nil {
 		return fmt.Errorf("git reset --hard HEAD: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	clean := gitRevertCommand(workDir, env, "clean", "-fd", "-e", "/.soda", "-e", "/.worktrees", "--", ".")
+	clean := gitRevertCommand(workDir, env, "clean", "-fd", "-q", "-e", "/.soda", "-e", "/.worktrees", "--", ".")
 	out, err := clean.CombinedOutput()
 	message := strings.TrimSpace(string(out))
-	if message != "" {
-		fmt.Fprintf(os.Stderr, "soda: revert cleanup: %s\n", message)
-	}
 	if err != nil {
 		return fmt.Errorf("git clean -fd: %w: %s", err, message)
+	}
+	if message != "" {
+		fmt.Fprintf(os.Stderr, "soda: revert cleanup: %s\n", message)
 	}
 	return nil
 }
