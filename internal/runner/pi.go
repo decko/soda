@@ -250,7 +250,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 		// Let the killed process group finish before reverting, so a tool
 		// child cannot write into the worktree after the revert runs.
 		cmd.Wait()
-		revertWorktree(opts.WorkDir)
+		if err := revertWorktree(opts.WorkDir); err != nil {
+			fmt.Fprintf(os.Stderr, "pi runner: warning: failed to revert worktree: %v\n", err)
+		}
 		return nil, &TransientError{
 			Reason: "budget_exceeded",
 			Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f)", costAccumulator, opts.MaxBudgetUSD),
@@ -271,7 +273,9 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			return nil, ctx.Err()
 		}
 		if budgetCtx.Err() != nil {
-			revertWorktree(opts.WorkDir)
+			if err := revertWorktree(opts.WorkDir); err != nil {
+				fmt.Fprintf(os.Stderr, "pi runner: warning: failed to revert worktree: %v\n", err)
+			}
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
 				Err:    fmt.Errorf("pi runner: budget exceeded"),
@@ -433,22 +437,30 @@ func credentialsHint(settings PiSettings) string {
 	return fmt.Sprintf("no API key available for provider %q; set pi.api_key_helper or pi.api_key_env in soda.yaml, export the provider's API key, or run: pi auth login %s", provider, provider)
 }
 
-// revertWorktree discards uncommitted changes made by the agent after a budget
-// overrun: tracked modifications are restored with git checkout, and untracked
-// files/directories inside workDir are removed with git clean -fd (ignored files
-// are preserved because -x is not used).
-func revertWorktree(workDir string) {
+// revertWorktree discards agent changes in a managed worktree after a budget
+// overrun: tracked and staged changes are reset to HEAD, then eligible
+// untracked files/directories inside workDir are removed with git clean -fd
+// (ignored files and .soda state are preserved). Errors are returned so callers
+// can report a partial revert; clean is skipped when reset fails.
+func revertWorktree(workDir string) error {
 	if workDir == "" {
-		return
+		return nil
 	}
-	for _, args := range [][]string{
-		{"checkout", "--", "."},
-		{"clean", "-fd", "--", "."},
-	} {
-		cmd := exec.Command("git", args...)
-		cmd.Dir = workDir
-		_ = cmd.Run()
+	reset := exec.Command("git", "reset", "--hard", "HEAD")
+	reset.Dir = workDir
+	if out, err := reset.CombinedOutput(); err != nil {
+		return fmt.Errorf("git reset --hard HEAD: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	clean := exec.Command("git", "clean", "-fd", "-e", ".soda", "-e", ".worktrees", "--", ".")
+	clean.Dir = workDir
+	out, err := clean.CombinedOutput()
+	if message := strings.TrimSpace(string(out)); message != "" {
+		fmt.Fprintf(os.Stderr, "soda: revert cleanup: %s\n", message)
+	}
+	if err != nil {
+		return fmt.Errorf("git clean -fd: %w", err)
+	}
+	return nil
 }
 
 // piLimitedBuffer accumulates bytes up to a maximum, then silently discards excess.
