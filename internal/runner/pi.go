@@ -247,10 +247,15 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 	// always revert the worktree when the budget is blown, even if the
 	// stdout scanner also failed (e.g. line exceeded the buffer limit).
 	if budgetExceeded {
-		// Let the killed process group finish before reverting, so a tool
-		// child cannot write into the worktree after the revert runs.
+		// Let the killed command exit before reverting so it cannot write
+		// into the worktree after the revert runs.
 		cmd.Wait()
-		revertWorktree(opts.WorkDir)
+		if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
+			return nil, &TransientError{
+				Reason: "budget_exceeded",
+				Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f); %w", costAccumulator, opts.MaxBudgetUSD, revertErr),
+			}
+		}
 		return nil, &TransientError{
 			Reason: "budget_exceeded",
 			Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f)", costAccumulator, opts.MaxBudgetUSD),
@@ -271,7 +276,12 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			return nil, ctx.Err()
 		}
 		if budgetCtx.Err() != nil {
-			revertWorktree(opts.WorkDir)
+			if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
+				return nil, &TransientError{
+					Reason: "budget_exceeded",
+					Err:    fmt.Errorf("pi runner: budget exceeded; %w", revertErr),
+				}
+			}
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
 				Err:    fmt.Errorf("pi runner: budget exceeded"),
@@ -433,15 +443,178 @@ func credentialsHint(settings PiSettings) string {
 	return fmt.Sprintf("no API key available for provider %q; set pi.api_key_helper or pi.api_key_env in soda.yaml, export the provider's API key, or run: pi auth login %s", provider, provider)
 }
 
-// revertWorktree runs `git checkout -- .` in workDir to discard uncommitted
-// changes made by the agent after a budget overrun.
-func revertWorktree(workDir string) {
+// ErrRevertFailed marks a budget-abort error whose worktree revert did not
+// complete cleanly. Callers can test errors.Is(err, ErrRevertFailed) to tell it
+// apart from a clean budget abort.
+var ErrRevertFailed = errors.New("worktree revert failed")
+
+// revertWorktree discards agent changes in a worktree after a budget overrun.
+// Tracked and staged changes are reset to HEAD in place; in a linked
+// (soda-managed) worktree, untracked files/directories are then removed with
+// git clean -fd. Ignored files and the worktree root's .soda and .worktrees
+// directories are preserved; nested git repositories are left in place by git
+// git clean. Untracked cleanup runs only in a soda-managed linked worktree
+// (marked by git.CreateWorktree); in a main checkout or unmanaged worktree only
+// tracked changes are reset, so pre-existing untracked files are never
+// deleted there. workDir must be a committed repository root. Every failure
+// wraps ErrRevertFailed; clean is skipped when an earlier reset fails.
+func revertWorktree(workDir string) error {
 	if workDir == "" {
-		return
+		return fmt.Errorf("%w: workDir is empty", ErrRevertFailed)
 	}
-	cmd := exec.Command("git", "checkout", "--", ".")
-	cmd.Dir = workDir
-	_ = cmd.Run()
+	env := gitRevertEnv()
+	top, err := gitRevertOutput(workDir, env, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("%w: git rev-parse --show-toplevel: %v", ErrRevertFailed, err)
+	}
+	if !sameWorktreeRoot(workDir, top) {
+		return fmt.Errorf("%w: worktree %q is not the repository root %q", ErrRevertFailed, workDir, top)
+	}
+	gitDir, err := gitRevertOutput(workDir, env, "rev-parse", "--git-dir")
+	if err != nil {
+		return fmt.Errorf("%w: git rev-parse --git-dir: %v", ErrRevertFailed, err)
+	}
+	commonDir, err := gitRevertOutput(workDir, env, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return fmt.Errorf("%w: git rev-parse --git-common-dir: %v", ErrRevertFailed, err)
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(workDir, gitDir)
+	}
+	if !filepath.IsAbs(commonDir) {
+		commonDir = filepath.Join(workDir, commonDir)
+	}
+	linked := !sameWorktreeRoot(gitDir, commonDir)
+	managed := false
+	if linked {
+		if _, statErr := os.Stat(filepath.Join(gitDir, "soda-managed")); statErr == nil {
+			managed = true
+		}
+	}
+
+	// Unstage first: a hard reset deletes staged-new files outright, including
+	// protected paths such as a staged .soda/state.json. After this mixed
+	// reset the index matches HEAD, so the hard reset only restores tracked
+	// files and leaves untracked protected paths to the clean exclusions.
+	unstage := gitRevertCommand(workDir, env, "reset", "-q", "HEAD", "--", ".")
+	if out, err := unstage.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: git reset HEAD -- .: %v: %s", ErrRevertFailed, err, strings.TrimSpace(string(out)))
+	}
+	// Checkout filters from agent-writable repo config/.gitattributes must not
+	// execute on the host during reset; disable every configured driver.
+	overrides := filterOverrideArgs(workDir, env)
+	reset := gitRevertCommand(workDir, env, append(overrides, "reset", "--hard", "HEAD")...)
+	if out, err := reset.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: git reset --hard HEAD: %v: %s", ErrRevertFailed, err, strings.TrimSpace(string(out)))
+	}
+	if !managed {
+		fmt.Fprintf(os.Stderr, "soda: skipping untracked cleanup: %s is not a soda-managed worktree\n", workDir)
+		return nil
+	}
+	clean := gitRevertCommand(workDir, env, append(overrides, "clean", "-fd", "-q", "-e", "/.soda", "-e", "/.worktrees", "--", ".")...)
+	out, err := clean.CombinedOutput()
+	message := strings.TrimSpace(string(out))
+	if err != nil {
+		return fmt.Errorf("%w: git clean -fd: %v: %s", ErrRevertFailed, err, message)
+	}
+	if message != "" {
+		fmt.Fprintf(os.Stderr, "soda: revert cleanup: %s\n", message)
+	}
+	return nil
+}
+
+// filterOverrideArgs returns -c overrides that neutralize every checkout
+// filter driver declared in repo config, so git reset --hard cannot execute
+// agent-configured commands on the host during the revert.
+func filterOverrideArgs(workDir string, env []string) []string {
+	cmd := gitRevertCommand(workDir, env, "config", "--get-regexp", `^filter\..*\.(smudge|clean|process|required)$`)
+	out, _ := cmd.Output()
+	drivers := map[string]bool{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		parts := strings.Split(fields[0], ".")
+		if len(parts) >= 3 {
+			drivers[strings.Join(parts[1:len(parts)-1], ".")] = true
+		}
+	}
+	var args []string
+	for driver := range drivers {
+		args = append(args,
+			"-c", "filter."+driver+".smudge=cat",
+			"-c", "filter."+driver+".clean=cat",
+			"-c", "filter."+driver+".process=",
+			"-c", "filter."+driver+".required=false",
+		)
+	}
+	return args
+}
+
+// gitRevertOutput runs a git query and returns stdout with its trailing
+// newline removed, including stderr in the error when git fails.
+func gitRevertOutput(dir string, env []string, args ...string) (string, error) {
+	cmd := gitRevertCommand(dir, env, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		if exitErr, ok := err.(*exec.ExitError); ok && len(exitErr.Stderr) > 0 {
+			return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return "", err
+	}
+	return strings.TrimSuffix(string(out), "\n"), nil
+}
+
+// gitRevertCommand builds a git command for the revert path with hardening
+// flags so agent-writable repo config cannot run hooks or fsmonitor during
+// cleanup.
+func gitRevertCommand(dir string, env []string, args ...string) *exec.Cmd {
+	base := []string{
+		"--no-optional-locks",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+	}
+	cmd := exec.Command("git", append(base, args...)...)
+	cmd.Dir = dir
+	cmd.Env = env
+	return cmd
+}
+
+// gitRevertEnv returns the environment without GIT_* variables so an inherited
+// GIT_DIR or GIT_WORK_TREE cannot retarget the revert commands at another
+// repository.
+func gitRevertEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// sameWorktreeRoot reports whether workDir and topLevel name the same
+// directory after making both absolute and resolving symlinks.
+func sameWorktreeRoot(workDir, topLevel string) bool {
+	if wdInfo, err := os.Stat(workDir); err == nil {
+		if topInfo, err := os.Stat(topLevel); err == nil && os.SameFile(wdInfo, topInfo) {
+			return true
+		}
+	}
+	canon := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return filepath.Clean(p)
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return resolved
+		}
+		return abs
+	}
+	return canon(workDir) == canon(topLevel)
 }
 
 // piLimitedBuffer accumulates bytes up to a maximum, then silently discards excess.

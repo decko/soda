@@ -44,6 +44,9 @@ func CreateWorktree(ctx context.Context, repoDir, worktreeBase, branch, baseBran
 		if err != nil {
 			return "", fmt.Errorf("git: resolve worktree path: %w", err)
 		}
+		if err := MarkManaged(ctx, absPath); err != nil {
+			return "", err
+		}
 		return absPath, nil
 	}
 
@@ -63,8 +66,28 @@ func CreateWorktree(ctx context.Context, repoDir, worktreeBase, branch, baseBran
 	if err != nil {
 		return "", fmt.Errorf("git: resolve worktree path: %w", err)
 	}
+	if err := MarkManaged(ctx, absPath); err != nil {
+		return "", err
+	}
 
 	return absPath, nil
+}
+
+// MarkManaged writes the soda ownership marker into a worktree's admin git
+// directory. The budget-abort revert only removes untracked files in marked
+// worktrees, so arbitrary user worktrees are never cleaned.
+func MarkManaged(ctx context.Context, worktreePath string) error {
+	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--absolute-git-dir")
+	cmd.Dir = worktreePath
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("git: resolve worktree git dir: %w", err)
+	}
+	gitDir := strings.TrimSpace(string(out))
+	if err := os.WriteFile(filepath.Join(gitDir, "soda-managed"), []byte("managed by soda\n"), 0o644); err != nil {
+		return fmt.Errorf("git: mark worktree managed: %w", err)
+	}
+	return nil
 }
 
 // NeedsMergeWithBase returns true if the current branch in repoDir has
