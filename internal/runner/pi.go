@@ -250,8 +250,11 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 		// Let the killed process group finish before reverting, so a tool
 		// child cannot write into the worktree after the revert runs.
 		cmd.Wait()
-		if err := revertWorktree(opts.WorkDir); err != nil {
-			fmt.Fprintf(os.Stderr, "pi runner: warning: failed to revert worktree: %v\n", err)
+		if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
+			return nil, &TransientError{
+				Reason: "budget_exceeded",
+				Err:    fmt.Errorf("pi runner: budget exceeded ($%.2f >= $%.2f); worktree revert failed: %w", costAccumulator, opts.MaxBudgetUSD, revertErr),
+			}
 		}
 		return nil, &TransientError{
 			Reason: "budget_exceeded",
@@ -273,8 +276,11 @@ func (r *PiRunner) Run(ctx context.Context, opts RunOpts) (*RunResult, error) {
 			return nil, ctx.Err()
 		}
 		if budgetCtx.Err() != nil {
-			if err := revertWorktree(opts.WorkDir); err != nil {
-				fmt.Fprintf(os.Stderr, "pi runner: warning: failed to revert worktree: %v\n", err)
+			if revertErr := revertWorktree(opts.WorkDir); revertErr != nil {
+				return nil, &TransientError{
+					Reason: "budget_exceeded",
+					Err:    fmt.Errorf("pi runner: budget exceeded; worktree revert failed: %w", revertErr),
+				}
 			}
 			return nil, &TransientError{
 				Reason: "budget_exceeded",
@@ -438,29 +444,88 @@ func credentialsHint(settings PiSettings) string {
 }
 
 // revertWorktree discards agent changes in a managed worktree after a budget
-// overrun: tracked and staged changes are reset to HEAD, then eligible
-// untracked files/directories inside workDir are removed with git clean -fd
-// (ignored files and .soda state are preserved). Errors are returned so callers
-// can report a partial revert; clean is skipped when reset fails.
+// overrun: tracked and staged changes are reset to HEAD, then untracked
+// files/directories inside workDir are removed with git clean -fd. Ignored
+// files and the worktree root's .soda and .worktrees directories are preserved;
+// nested git repositories are left in place by git clean. workDir must be the
+// top level of a committed, soda-managed worktree, which is agent-exclusive:
+// pre-existing untracked files are not preserved unless ignored. Errors are
+// returned so callers can report a partial revert; clean is skipped when reset
+// fails.
 func revertWorktree(workDir string) error {
 	if workDir == "" {
 		return nil
 	}
+	env := gitRevertEnv()
+	topCmd := exec.Command("git", "rev-parse", "--show-toplevel")
+	topCmd.Dir = workDir
+	topCmd.Env = env
+	topOut, err := topCmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("git rev-parse --show-toplevel: %w: %s", err, strings.TrimSpace(string(topOut)))
+	}
+	if top := strings.TrimSpace(string(topOut)); !sameWorktreeRoot(workDir, top) {
+		return fmt.Errorf("worktree %q is not the repository root %q", workDir, top)
+	}
+	// Unstage first: a hard reset deletes staged-new files outright, including
+	// protected paths such as a staged .soda/state.json. After this mixed
+	// reset the index matches HEAD, so the hard reset only restores tracked
+	// files and leaves untracked protected paths to the clean exclusions.
+	unstage := exec.Command("git", "reset", "-q", "HEAD", "--", ".")
+	unstage.Dir = workDir
+	unstage.Env = env
+	if out, err := unstage.CombinedOutput(); err != nil {
+		return fmt.Errorf("git reset HEAD -- .: %w: %s", err, strings.TrimSpace(string(out)))
+	}
 	reset := exec.Command("git", "reset", "--hard", "HEAD")
 	reset.Dir = workDir
+	reset.Env = env
 	if out, err := reset.CombinedOutput(); err != nil {
 		return fmt.Errorf("git reset --hard HEAD: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	clean := exec.Command("git", "clean", "-fd", "-e", ".soda", "-e", ".worktrees", "--", ".")
+	clean := exec.Command("git", "clean", "-fd", "-e", "/.soda", "-e", "/.worktrees", "--", ".")
 	clean.Dir = workDir
+	clean.Env = env
 	out, err := clean.CombinedOutput()
-	if message := strings.TrimSpace(string(out)); message != "" {
+	message := strings.TrimSpace(string(out))
+	if message != "" {
 		fmt.Fprintf(os.Stderr, "soda: revert cleanup: %s\n", message)
 	}
 	if err != nil {
-		return fmt.Errorf("git clean -fd: %w", err)
+		return fmt.Errorf("git clean -fd: %w: %s", err, message)
 	}
 	return nil
+}
+
+// gitRevertEnv returns the environment without GIT_* variables so an inherited
+// GIT_DIR or GIT_WORK_TREE cannot retarget the revert commands at another
+// repository.
+func gitRevertEnv() []string {
+	env := os.Environ()
+	out := make([]string, 0, len(env))
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "GIT_") {
+			continue
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+// sameWorktreeRoot reports whether workDir and topLevel name the same
+// directory after making both absolute and resolving symlinks.
+func sameWorktreeRoot(workDir, topLevel string) bool {
+	canon := func(p string) string {
+		abs, err := filepath.Abs(p)
+		if err != nil {
+			return filepath.Clean(p)
+		}
+		if resolved, err := filepath.EvalSymlinks(abs); err == nil {
+			return resolved
+		}
+		return abs
+	}
+	return canon(workDir) == canon(topLevel)
 }
 
 // piLimitedBuffer accumulates bytes up to a maximum, then silently discards excess.

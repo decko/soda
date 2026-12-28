@@ -56,8 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **Budget-abort worktree revert** — reverting a worktree after a budget kill
-  now also removes agent-created untracked files/directories (`git clean -fd`)
-  while preserving ignored files.
+  now unstages agent changes (`git reset -q HEAD -- .`) and resets tracked
+  changes to `HEAD` (`git reset --hard HEAD`), then removes agent-created
+  untracked files/directories (`git clean -fd -e /.soda -e /.worktrees -- .`),
+  keeping staged protected files on disk while preserving ignored files and the
+  worktree-root `.soda`/`.worktrees` directories. Revert commands are refused
+  unless `WorkDir` is the repository root, git runs without inherited `GIT_*`
+  variables, and a failed revert is reported in the `budget_exceeded` error.
+  Nested git repositories are left in place by `git clean`.
 - **`soda doctor` Pi auth check** — the delegated `pi auth check` now runs with
   `pi.env` merged into the child environment, so providers configured through
   `pi.env` no longer fail doctor while working at runtime.

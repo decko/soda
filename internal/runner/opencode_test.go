@@ -646,6 +646,7 @@ func TestOpencodeBudgetEnforcement(t *testing.T) {
 	binDir := t.TempDir()
 	fakeOpencode := filepath.Join(binDir, "opencode")
 	script := "#!/bin/sh\n" +
+		": > oc-artifact.tmp\n" +
 		`echo '{"type":"done","usage":{"input_tokens":100,"output_tokens":50},"cost_usd":99.99}'` + "\n" +
 		`echo '{"type":"result","result":{"ok":true}}'` + "\n"
 	if err := os.WriteFile(fakeOpencode, []byte(script), 0o755); err != nil {
@@ -712,6 +713,9 @@ func TestOpencodeBudgetEnforcement(t *testing.T) {
 	}
 	if string(got) != "clean" {
 		t.Errorf("worktree not reverted: content = %q, want %q", string(got), "clean")
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "oc-artifact.tmp")); !os.IsNotExist(err) {
+		t.Errorf("untracked oc-artifact.tmp still exists after budget abort (err=%v)", err)
 	}
 }
 
